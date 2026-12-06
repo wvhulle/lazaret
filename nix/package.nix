@@ -18,7 +18,17 @@ rustPlatform.buildRustPackage (finalAttrs: {
   pname = "lazaret";
   version = (lib.importTOML ../Cargo.toml).package.version;
 
-  src = ../.;
+  src = lib.fileset.toSource {
+    root = ../.;
+    fileset = lib.fileset.difference ../. (
+      lib.fileset.unions [
+        (lib.fileset.difference ../docs ../docs/usage.md)
+        ../book.toml
+        ../README.md
+        ../CONTRIBUTING.md
+      ]
+    );
+  };
 
   cargoLock.lockFile = ../Cargo.lock;
 

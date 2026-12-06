@@ -36,6 +36,7 @@ let
       ../clamd_configuration/setting_lists
       ../migrations
       ../deny.toml
+      ../docs/usage.md
     ];
   };
 
