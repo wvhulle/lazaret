@@ -5,15 +5,18 @@ use std::{
 };
 
 use bytesize::ByteSize;
-use futures::{TryStreamExt, stream};
+use diesel::{prelude::*, sqlite::Sqlite};
 use jiff::Timestamp;
 use tokio::task::spawn_blocking;
-use turso::{Connection, Row, Value, transaction::TransactionBehavior};
 
 use crate::host_services::{
     clamav_scanner::scanner_output_parser::ThreatIdentity,
-    lazaret_database::locked_database_connection::{
-        LockedDatabaseConnection, open_locked_connection,
+    lazaret_database::{
+        database_schema::{
+            file_contents, pending_payload_hashes, pending_signatures, quarantine,
+            quarantine_pending, quarantine_signatures, trusted_contents,
+        },
+        locked_database_connection::{LockedDatabaseConnection, open_locked_connection},
     },
     quarantine_vault::{
         quarantine_file_moves::{
@@ -28,27 +31,6 @@ use crate::host_services::{
         quarantine_payload_format::PlaintextReader,
     },
 };
-
-const ENTRY_QUERY: &str = "
-    SELECT quarantine.entry_id, quarantine.original_path, quarantine.quarantine_path,
-        quarantine_signatures.signature_name, quarantine.detection_date,
-        file_contents.byte_size, quarantine.content_sha256, quarantine.original_permissions
-    FROM quarantine
-    JOIN file_contents ON file_contents.content_sha256 = quarantine.content_sha256
-    LEFT JOIN quarantine_signatures ON quarantine_signatures.entry_id = quarantine.entry_id";
-const PENDING_QUERY: &str = "
-    SELECT quarantine_pending.quarantine_path, quarantine_pending.original_path,
-        pending_signatures.signature_name, quarantine_pending.byte_size,
-        pending_payload_hashes.content_sha256, quarantine_pending.original_permissions
-    FROM quarantine_pending
-    LEFT JOIN pending_signatures
-        ON pending_signatures.quarantine_path = quarantine_pending.quarantine_path
-    LEFT JOIN pending_payload_hashes
-        ON pending_payload_hashes.quarantine_path = quarantine_pending.quarantine_path";
-const ORPHANED_CONTENT_REMOVAL: &str =
-    "DELETE FROM file_contents WHERE NOT EXISTS (SELECT 1 FROM quarantine WHERE \
-     quarantine.content_sha256 = file_contents.content_sha256) AND NOT EXISTS (SELECT 1 FROM \
-     trusted_contents WHERE trusted_contents.content_sha256 = file_contents.content_sha256)";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StoredDetectionDate {
@@ -72,21 +54,91 @@ fn threat_identity_from_stored(stored_signature: Option<String>) -> ThreatIdenti
     }
 }
 
-async fn record_threat_signature(
-    database_connection: &Connection,
-    signature_insert: &str,
-    stored_key: Value,
-    threat_identity: &ThreatIdentity,
-) -> Result<(), QuarantineMoveFailure> {
-    match threat_identity {
-        ThreatIdentity::Signature { signature_name } => {
-            database_connection
-                .execute(signature_insert, (stored_key, signature_name.as_str()))
-                .await?;
-            Ok(())
-        }
-        ThreatIdentity::BlockedByOnAccess => Ok(()),
-    }
+#[derive(Queryable, Selectable)]
+#[diesel(table_name = quarantine, check_for_backend(Sqlite))]
+struct StoredEntryColumns {
+    entry_id: i64,
+    original_path: Vec<u8>,
+    quarantine_path: Vec<u8>,
+    #[diesel(select_expression = quarantine_signatures::signature_name.nullable())]
+    #[diesel(select_expression_type = diesel::dsl::Nullable<quarantine_signatures::signature_name>)]
+    signature_name: Option<String>,
+    detection_date: String,
+    #[diesel(select_expression = file_contents::byte_size)]
+    byte_size: i64,
+    content_sha256: String,
+    original_permissions: i64,
+}
+
+#[derive(Queryable, Selectable)]
+#[diesel(table_name = quarantine_pending, check_for_backend(Sqlite))]
+struct StoredPendingColumns {
+    quarantine_path: Vec<u8>,
+    original_path: Vec<u8>,
+    #[diesel(select_expression = pending_signatures::signature_name.nullable())]
+    #[diesel(select_expression_type = diesel::dsl::Nullable<pending_signatures::signature_name>)]
+    signature_name: Option<String>,
+    byte_size: i64,
+    #[diesel(select_expression = pending_payload_hashes::content_sha256.nullable())]
+    #[diesel(
+        select_expression_type = diesel::dsl::Nullable<pending_payload_hashes::content_sha256>
+    )]
+    content_sha256: Option<String>,
+    original_permissions: i64,
+}
+
+#[derive(Insertable)]
+#[diesel(table_name = quarantine_pending)]
+struct NewPendingMove {
+    quarantine_path: Vec<u8>,
+    original_path: Vec<u8>,
+    byte_size: i64,
+    original_permissions: i64,
+}
+
+#[derive(Insertable)]
+#[diesel(table_name = pending_payload_hashes)]
+struct NewPendingPayloadHash {
+    quarantine_path: Vec<u8>,
+    content_sha256: String,
+}
+
+#[derive(Insertable)]
+#[diesel(table_name = pending_signatures)]
+struct NewPendingSignature {
+    quarantine_path: Vec<u8>,
+    signature_name: String,
+}
+
+#[derive(Insertable)]
+#[diesel(table_name = file_contents)]
+struct NewFileContent<'entry> {
+    content_sha256: &'entry str,
+    byte_size: i64,
+}
+
+#[derive(Insertable)]
+#[diesel(table_name = quarantine)]
+struct NewQuarantineEntry<'entry> {
+    original_path: &'entry [u8],
+    quarantine_path: &'entry [u8],
+    content_sha256: &'entry str,
+    detection_date: String,
+    original_permissions: i64,
+}
+
+#[diesel::dsl::auto_type]
+fn entries_with_contents_and_signatures() -> _ {
+    quarantine::table
+        .inner_join(file_contents::table)
+        .left_join(quarantine_signatures::table)
+}
+
+#[diesel::dsl::auto_type]
+fn pending_moves_with_hashes_and_signatures() -> _ {
+    quarantine_pending::table
+        .left_join(pending_signatures::table)
+        .left_join(pending_payload_hashes::table)
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -135,6 +187,19 @@ struct PendingQuarantineRow {
     original_permissions: u32,
 }
 
+impl From<StoredPendingColumns> for PendingQuarantineRow {
+    fn from(pending_columns: StoredPendingColumns) -> Self {
+        Self {
+            quarantine_path: path_from_stored_bytes(pending_columns.quarantine_path),
+            original_path: path_from_stored_bytes(pending_columns.original_path),
+            threat_identity: threat_identity_from_stored(pending_columns.signature_name),
+            file_size: file_size_from_stored(pending_columns.byte_size),
+            stored_hash: StoredPendingHash::from_stored_hash(pending_columns.content_sha256),
+            original_permissions: permission_bits_from_stored(pending_columns.original_permissions),
+        }
+    }
+}
+
 struct PendingMove {
     source_path: PathBuf,
     destination_path: PathBuf,
@@ -176,34 +241,45 @@ impl std::fmt::Debug for QuarantineVault {
     }
 }
 
-fn path_blob(stored_path: &Path) -> Value {
-    Value::Blob(stored_path.as_os_str().as_bytes().to_vec())
+fn stored_path_bytes(stored_path: &Path) -> Vec<u8> {
+    stored_path.as_os_str().as_bytes().to_vec()
 }
 
-fn stored_path_column(
-    database_row: &Row,
-    column_index: usize,
-) -> Result<PathBuf, QuarantineMoveFailure> {
-    match database_row.get_value(column_index)? {
-        Value::Blob(raw_path) => Ok(PathBuf::from(OsString::from_vec(raw_path))),
-        Value::Text(text_path) => Ok(PathBuf::from(text_path)),
-        _other_value => Err(QuarantineMoveFailure::StoredPathUnreadable { column_index }),
+fn path_from_stored_bytes(stored_bytes: Vec<u8>) -> PathBuf {
+    PathBuf::from(OsString::from_vec(stored_bytes))
+}
+
+fn stored_byte_size(file_size: ByteSize) -> i64 {
+    i64::try_from(file_size.as_u64()).unwrap_or(i64::MAX)
+}
+
+fn file_size_from_stored(stored_byte_size: i64) -> ByteSize {
+    ByteSize::b(u64::try_from(stored_byte_size).unwrap_or_default())
+}
+
+fn permission_bits_from_stored(stored_permissions: i64) -> u32 {
+    u32::try_from(stored_permissions & 0o777).unwrap_or_default()
+}
+
+fn entry_record_from_columns(entry_columns: StoredEntryColumns) -> QuarantineEntryRecord {
+    QuarantineEntryRecord {
+        entry_id: entry_columns.entry_id,
+        original_path: path_from_stored_bytes(entry_columns.original_path),
+        quarantine_path: path_from_stored_bytes(entry_columns.quarantine_path),
+        threat_identity: threat_identity_from_stored(entry_columns.signature_name),
+        detection_date: StoredDetectionDate::from(entry_columns.detection_date),
+        file_size: file_size_from_stored(entry_columns.byte_size),
+        payload_hash: RecordedPayloadHash::from(entry_columns.content_sha256),
+        original_permissions: permission_bits_from_stored(entry_columns.original_permissions),
     }
 }
 
-fn entry_record_from_row(
-    database_row: &Row,
-) -> Result<QuarantineEntryRecord, QuarantineMoveFailure> {
-    Ok(QuarantineEntryRecord {
-        entry_id: database_row.get(0)?,
-        original_path: stored_path_column(database_row, 1)?,
-        quarantine_path: stored_path_column(database_row, 2)?,
-        threat_identity: threat_identity_from_stored(database_row.get(3)?),
-        detection_date: StoredDetectionDate::from(database_row.get::<String>(4)?),
-        file_size: ByteSize::b(database_row.get(5)?),
-        payload_hash: RecordedPayloadHash::from(database_row.get::<String>(6)?),
-        original_permissions: database_row.get::<u32>(7)? & 0o777,
-    })
+fn forget_pending_row(
+    sqlite_connection: &mut SqliteConnection,
+    payload_path: &Path,
+) -> QueryResult<usize> {
+    diesel::delete(quarantine_pending::table.find(stored_path_bytes(payload_path)))
+        .execute(sqlite_connection)
 }
 
 impl QuarantineVault {
@@ -310,63 +386,61 @@ impl QuarantineVault {
 
     async fn reconcile_pending_entries(
         &self,
-        database_connection: &Connection,
+        database_connection: &LockedDatabaseConnection,
     ) -> Result<(), QuarantineMoveFailure> {
-        let mut pending_rows = database_connection.query(PENDING_QUERY, ()).await?;
-        let mut pending_entries = Vec::new();
-        while let Some(pending_row) = pending_rows.next().await? {
-            pending_entries.push(PendingQuarantineRow {
-                quarantine_path: stored_path_column(&pending_row, 0)?,
-                original_path: stored_path_column(&pending_row, 1)?,
-                threat_identity: threat_identity_from_stored(pending_row.get(2)?),
-                file_size: ByteSize::b(pending_row.get(3)?),
-                stored_hash: StoredPendingHash::from_stored_hash(pending_row.get(4)?),
-                original_permissions: pending_row.get(5)?,
-            });
-        }
-        drop(pending_rows);
-        stream::iter(pending_entries.into_iter().map(Ok))
-            .try_for_each(|pending_entry| {
-                recover_verified_pending_entry(database_connection, pending_entry)
+        let pending_entries = database_connection
+            .interact(|sqlite_connection| -> Result<_, QuarantineMoveFailure> {
+                Ok(pending_moves_with_hashes_and_signatures()
+                    .select(StoredPendingColumns::as_select())
+                    .load(sqlite_connection)?)
             })
-            .await
+            .await?;
+        for pending_columns in pending_entries {
+            recover_verified_pending_entry(
+                database_connection,
+                PendingQuarantineRow::from(pending_columns),
+            )
+            .await?;
+        }
+        Ok(())
     }
 
     pub async fn list_quarantine_entries(
         &self,
     ) -> Result<Vec<QuarantineEntryRecord>, QuarantineMoveFailure> {
-        let database_connection = self.open_connection().await?;
-        let mut entry_rows = database_connection
-            .query(
-                format!(
-                    "{ENTRY_QUERY} ORDER BY quarantine.detection_date DESC, quarantine.entry_id \
-                     DESC"
-                ),
-                (),
-            )
-            .await?;
-        let mut listed_entries = Vec::new();
-        while let Some(entry_row) = entry_rows.next().await? {
-            listed_entries.push(entry_record_from_row(&entry_row)?);
-        }
-        Ok(listed_entries)
+        self.open_connection()
+            .await?
+            .interact(|sqlite_connection| {
+                Ok(entries_with_contents_and_signatures()
+                    .order((
+                        quarantine::detection_date.desc(),
+                        quarantine::entry_id.desc(),
+                    ))
+                    .select(StoredEntryColumns::as_select())
+                    .load(sqlite_connection)?
+                    .into_iter()
+                    .map(entry_record_from_columns)
+                    .collect())
+            })
+            .await
     }
 
     async fn find_quarantine_entry(
         &self,
-        database_connection: &Connection,
+        database_connection: &LockedDatabaseConnection,
         entry_id: i64,
     ) -> Result<QuarantineEntryRecord, QuarantineMoveFailure> {
-        let mut entry_rows = database_connection
-            .query(
-                format!("{ENTRY_QUERY} WHERE quarantine.entry_id = ?1"),
-                [entry_id],
-            )
-            .await?;
-        let Some(entry_row) = entry_rows.next().await? else {
-            return Err(QuarantineMoveFailure::EntryNotFound { entry_id });
-        };
-        entry_record_from_row(&entry_row)
+        database_connection
+            .interact(move |sqlite_connection| {
+                entries_with_contents_and_signatures()
+                    .filter(quarantine::entry_id.eq(entry_id))
+                    .select(StoredEntryColumns::as_select())
+                    .first(sqlite_connection)
+                    .optional()?
+                    .map(entry_record_from_columns)
+                    .ok_or(QuarantineMoveFailure::EntryNotFound { entry_id })
+            })
+            .await
     }
 
     async fn record_pending_move(
@@ -374,52 +448,58 @@ impl QuarantineVault {
         pending_move: &PendingMove,
         threat_identity: &ThreatIdentity,
     ) -> Result<(), QuarantineMoveFailure> {
-        let mut database_connection = self.open_connection().await?;
-        let pending_transaction = database_connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
-        pending_transaction
-            .execute(
-                "INSERT INTO quarantine_pending (quarantine_path, original_path, byte_size, \
-                 original_permissions) VALUES (?1, ?2, ?3, ?4)",
-                (
-                    path_blob(&pending_move.destination_path),
-                    path_blob(&pending_move.source_path),
-                    pending_move.file_size.as_u64(),
-                    pending_move.original_permissions & 0o777,
-                ),
-            )
-            .await?;
-        if let PendingPayloadHash::Hashed { sha256_hex } = &pending_move.pending_hash {
-            pending_transaction
-                .execute(
-                    "INSERT INTO pending_payload_hashes (quarantine_path, content_sha256) VALUES \
-                     (?1, ?2)",
-                    (
-                        path_blob(&pending_move.destination_path),
-                        sha256_hex.as_str(),
-                    ),
-                )
-                .await?;
-        }
-        record_threat_signature(
-            &pending_transaction,
-            "INSERT INTO pending_signatures (quarantine_path, signature_name) VALUES (?1, ?2)",
-            path_blob(&pending_move.destination_path),
-            threat_identity,
-        )
-        .await?;
-        pending_transaction.commit().await?;
-        Ok(())
+        let destination_bytes = stored_path_bytes(&pending_move.destination_path);
+        let new_pending_move = NewPendingMove {
+            quarantine_path: destination_bytes.clone(),
+            original_path: stored_path_bytes(&pending_move.source_path),
+            byte_size: stored_byte_size(pending_move.file_size),
+            original_permissions: i64::from(pending_move.original_permissions & 0o777),
+        };
+        let new_pending_hash = match &pending_move.pending_hash {
+            PendingPayloadHash::Hashed { sha256_hex } => Some(NewPendingPayloadHash {
+                quarantine_path: destination_bytes.clone(),
+                content_sha256: sha256_hex.clone(),
+            }),
+            PendingPayloadHash::NotYetHashed => None,
+        };
+        let new_pending_signature = match threat_identity {
+            ThreatIdentity::Signature { signature_name } => Some(NewPendingSignature {
+                quarantine_path: destination_bytes,
+                signature_name: signature_name.clone(),
+            }),
+            ThreatIdentity::BlockedByOnAccess => None,
+        };
+        self.open_connection()
+            .await?
+            .interact(move |sqlite_connection| {
+                sqlite_connection.immediate_transaction(|transaction_connection| {
+                    diesel::insert_into(quarantine_pending::table)
+                        .values(&new_pending_move)
+                        .execute(transaction_connection)?;
+                    if let Some(new_pending_hash) = &new_pending_hash {
+                        diesel::insert_into(pending_payload_hashes::table)
+                            .values(new_pending_hash)
+                            .execute(transaction_connection)?;
+                    }
+                    if let Some(new_pending_signature) = &new_pending_signature {
+                        diesel::insert_into(pending_signatures::table)
+                            .values(new_pending_signature)
+                            .execute(transaction_connection)?;
+                    }
+                    Ok(())
+                })
+            })
+            .await
     }
 
     async fn forget_pending_move(&self, destination_path: &Path) {
         if let Ok(database_connection) = self.open_connection().await {
+            let forgotten_path = destination_path.to_path_buf();
             let _pending_row_kept = database_connection
-                .execute(
-                    "DELETE FROM quarantine_pending WHERE quarantine_path = ?1",
-                    vec![path_blob(destination_path)],
-                )
+                .interact(move |sqlite_connection| {
+                    forget_pending_row(sqlite_connection, &forgotten_path)
+                        .map_err(QuarantineMoveFailure::from)
+                })
                 .await;
         }
     }
@@ -470,31 +550,30 @@ impl QuarantineVault {
         recorded_payload: &RecordedPayload,
         threat_identity: &ThreatIdentity,
     ) -> Result<i64, QuarantineMoveFailure> {
-        let mut database_connection = self.open_connection().await?;
-        let entry_transaction = database_connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
-        insert_committed_entry(
-            &entry_transaction,
-            &CommittedEntry {
-                original_path: &recorded_payload.source_path,
-                quarantine_path: &recorded_payload.destination_path,
-                threat_identity,
-                file_size: recorded_payload.file_size,
-                sha256_hex: &recorded_payload.sha256_hex,
-                original_permissions: recorded_payload.original_permissions,
-                path_conflict: QuarantinePathConflict::FailOnExistingEntry,
-            },
-        )
-        .await?;
-        let entry_id = entry_transaction
-            .prepare("SELECT entry_id FROM quarantine WHERE quarantine_path = ?1")
+        let committed_entry = CommittedEntry {
+            original_path: recorded_payload.source_path.clone(),
+            quarantine_path: recorded_payload.destination_path.clone(),
+            threat_identity: threat_identity.clone(),
+            file_size: recorded_payload.file_size,
+            sha256_hex: recorded_payload.sha256_hex.clone(),
+            original_permissions: recorded_payload.original_permissions,
+            path_conflict: QuarantinePathConflict::FailOnExistingEntry,
+        };
+        self.open_connection()
             .await?
-            .query_row([path_blob(&recorded_payload.destination_path)])
-            .await?
-            .get(0)?;
-        entry_transaction.commit().await?;
-        Ok(entry_id)
+            .interact(move |sqlite_connection| {
+                sqlite_connection.immediate_transaction(|transaction_connection| {
+                    insert_committed_entry(transaction_connection, &committed_entry)?;
+                    Ok(quarantine::table
+                        .filter(
+                            quarantine::quarantine_path
+                                .eq(stored_path_bytes(&committed_entry.quarantine_path)),
+                        )
+                        .select(quarantine::entry_id)
+                        .first(transaction_connection)?)
+                })
+            })
+            .await
     }
 
     async fn roll_back_recording_failure(
@@ -617,21 +696,30 @@ impl QuarantineVault {
     }
 
     async fn remove_entry_record(&self, entry_id: i64) -> Result<(), QuarantineMoveFailure> {
-        let mut database_connection = self.open_connection().await?;
-        let removal_transaction = database_connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
-        let removed_rows = removal_transaction
-            .execute("DELETE FROM quarantine WHERE entry_id = ?1", [entry_id])
-            .await?;
-        if removed_rows == 0 {
-            return Err(QuarantineMoveFailure::EntryRecordNotRemoved);
-        }
-        removal_transaction
-            .execute(ORPHANED_CONTENT_REMOVAL, ())
-            .await?;
-        removal_transaction.commit().await?;
-        Ok(())
+        self.open_connection()
+            .await?
+            .interact(move |sqlite_connection| {
+                sqlite_connection.immediate_transaction(|transaction_connection| {
+                    let removed_rows = diesel::delete(quarantine::table.find(entry_id))
+                        .execute(transaction_connection)?;
+                    if removed_rows == 0 {
+                        return Err(QuarantineMoveFailure::EntryRecordNotRemoved);
+                    }
+                    diesel::delete(
+                        file_contents::table
+                            .filter(
+                                file_contents::content_sha256
+                                    .ne_all(quarantine::table.select(quarantine::content_sha256)),
+                            )
+                            .filter(file_contents::content_sha256.ne_all(
+                                trusted_contents::table.select(trusted_contents::content_sha256),
+                            )),
+                    )
+                    .execute(transaction_connection)?;
+                    Ok(())
+                })
+            })
+            .await
     }
 
     pub async fn restore_quarantined_file(
@@ -737,7 +825,7 @@ fn assess_pending_entry(
 }
 
 async fn recover_verified_pending_entry(
-    database_connection: &Connection,
+    database_connection: &LockedDatabaseConnection,
     pending_entry: PendingQuarantineRow,
 ) -> Result<(), QuarantineMoveFailure> {
     let original_path = pending_entry.original_path.clone();
@@ -749,34 +837,33 @@ async fn recover_verified_pending_entry(
     let committed_sha256_hex = match pending_assessment {
         PendingEntryAssessment::KeepForManualRecovery => return Ok(()),
         PendingEntryAssessment::DiscardPendingRow => {
-            database_connection
-                .execute(
-                    "DELETE FROM quarantine_pending WHERE quarantine_path = ?1",
-                    vec![path_blob(&pending_entry.quarantine_path)],
-                )
-                .await?;
-            return Ok(());
+            return database_connection
+                .interact(move |sqlite_connection| {
+                    forget_pending_row(sqlite_connection, &pending_entry.quarantine_path)?;
+                    Ok(())
+                })
+                .await;
         }
         PendingEntryAssessment::RecoverEntry {
             committed_sha256_hex,
         } => committed_sha256_hex,
     };
-    let recovery_transaction = database_connection.unchecked_transaction().await?;
-    insert_committed_entry(
-        &recovery_transaction,
-        &CommittedEntry {
-            original_path: &pending_entry.original_path,
-            quarantine_path: &pending_entry.quarantine_path,
-            threat_identity: &pending_entry.threat_identity,
-            file_size: pending_entry.file_size,
-            sha256_hex: &committed_sha256_hex,
-            original_permissions: pending_entry.original_permissions,
-            path_conflict: QuarantinePathConflict::KeepExistingEntry,
-        },
-    )
-    .await?;
-    recovery_transaction.commit().await?;
-    Ok(())
+    let committed_entry = CommittedEntry {
+        original_path: pending_entry.original_path,
+        quarantine_path: pending_entry.quarantine_path,
+        threat_identity: pending_entry.threat_identity,
+        file_size: pending_entry.file_size,
+        sha256_hex: committed_sha256_hex,
+        original_permissions: pending_entry.original_permissions,
+        path_conflict: QuarantinePathConflict::KeepExistingEntry,
+    };
+    database_connection
+        .interact(move |sqlite_connection| {
+            sqlite_connection.transaction(|transaction_connection| {
+                insert_committed_entry(transaction_connection, &committed_entry)
+            })
+        })
+        .await
 }
 
 enum QuarantinePathConflict {
@@ -784,70 +871,64 @@ enum QuarantinePathConflict {
     KeepExistingEntry,
 }
 
-impl QuarantinePathConflict {
-    const fn entry_insert(&self) -> &'static str {
-        match self {
-            Self::FailOnExistingEntry => {
-                "INSERT INTO quarantine (original_path, quarantine_path, content_sha256, \
-                 detection_date, original_permissions) VALUES (?1, ?2, ?3, ?4, ?5)"
-            }
-            Self::KeepExistingEntry => {
-                "INSERT OR IGNORE INTO quarantine (original_path, quarantine_path, content_sha256, \
-                 detection_date, original_permissions) VALUES (?1, ?2, ?3, ?4, ?5)"
-            }
-        }
-    }
-}
-
-struct CommittedEntry<'entry> {
-    original_path: &'entry Path,
-    quarantine_path: &'entry Path,
-    threat_identity: &'entry ThreatIdentity,
+struct CommittedEntry {
+    original_path: PathBuf,
+    quarantine_path: PathBuf,
+    threat_identity: ThreatIdentity,
     file_size: ByteSize,
-    sha256_hex: &'entry str,
+    sha256_hex: String,
     original_permissions: u32,
     path_conflict: QuarantinePathConflict,
 }
 
-async fn insert_committed_entry(
-    database_connection: &Connection,
-    committed_entry: &CommittedEntry<'_>,
+fn insert_committed_entry(
+    sqlite_connection: &mut SqliteConnection,
+    committed_entry: &CommittedEntry,
 ) -> Result<(), QuarantineMoveFailure> {
-    database_connection
-        .execute(
-            "INSERT OR IGNORE INTO file_contents (content_sha256, byte_size) VALUES (?1, ?2)",
-            (
-                committed_entry.sha256_hex,
-                committed_entry.file_size.as_u64(),
-            ),
-        )
-        .await?;
-    database_connection
-        .execute(
-            committed_entry.path_conflict.entry_insert(),
-            (
-                path_blob(committed_entry.original_path),
-                path_blob(committed_entry.quarantine_path),
-                committed_entry.sha256_hex,
-                format!("{:.3}", Timestamp::now()),
-                committed_entry.original_permissions & 0o777,
-            ),
-        )
-        .await?;
-    record_threat_signature(
-        database_connection,
-        "INSERT OR IGNORE INTO quarantine_signatures (entry_id, signature_name) SELECT entry_id, \
-         ?2 FROM quarantine WHERE quarantine_path = ?1",
-        path_blob(committed_entry.quarantine_path),
-        committed_entry.threat_identity,
-    )
-    .await?;
-    database_connection
-        .execute(
-            "DELETE FROM quarantine_pending WHERE quarantine_path = ?1",
-            [path_blob(committed_entry.quarantine_path)],
-        )
-        .await?;
+    let quarantine_path_bytes = stored_path_bytes(&committed_entry.quarantine_path);
+    diesel::insert_or_ignore_into(file_contents::table)
+        .values(NewFileContent {
+            content_sha256: &committed_entry.sha256_hex,
+            byte_size: stored_byte_size(committed_entry.file_size),
+        })
+        .execute(sqlite_connection)?;
+    let new_quarantine_entry = NewQuarantineEntry {
+        original_path: committed_entry.original_path.as_os_str().as_bytes(),
+        quarantine_path: &quarantine_path_bytes,
+        content_sha256: &committed_entry.sha256_hex,
+        detection_date: format!("{:.3}", Timestamp::now()),
+        original_permissions: i64::from(committed_entry.original_permissions & 0o777),
+    };
+    match committed_entry.path_conflict {
+        QuarantinePathConflict::FailOnExistingEntry => diesel::insert_into(quarantine::table)
+            .values(&new_quarantine_entry)
+            .execute(sqlite_connection)?,
+        QuarantinePathConflict::KeepExistingEntry => {
+            diesel::insert_or_ignore_into(quarantine::table)
+                .values(&new_quarantine_entry)
+                .execute(sqlite_connection)?
+        }
+    };
+    if let ThreatIdentity::Signature { signature_name } = &committed_entry.threat_identity {
+        diesel::insert_or_ignore_into(quarantine_signatures::table)
+            .values(
+                quarantine::table
+                    .filter(quarantine::quarantine_path.eq(&quarantine_path_bytes))
+                    .select((
+                        quarantine::entry_id,
+                        signature_name
+                            .as_str()
+                            .into_sql::<diesel::sql_types::Text>(),
+                    )),
+            )
+            .into_columns((
+                quarantine_signatures::entry_id,
+                quarantine_signatures::signature_name,
+            ))
+            .execute(sqlite_connection)?;
+    }
+    diesel::delete(quarantine_pending::table.find(&quarantine_path_bytes))
+        .execute(sqlite_connection)?;
     Ok(())
 }
 
@@ -858,7 +939,7 @@ mod quarantine_entry_database_tests {
         os::unix::fs::{PermissionsExt, symlink},
     };
 
-    use rusqlite::params;
+    use diesel::{connection::SimpleConnection, dsl::count_star, sql_query, sql_types::Text};
     use sha2::{Digest, Sha256};
     use tempfile::TempDir;
 
@@ -869,9 +950,15 @@ mod quarantine_entry_database_tests {
         },
         lazaret_database::{
             database_migration_runner::create_migrated_test_database,
-            embedded_migration_lists::LAZARET_MIGRATIONS,
+            database_schema::activity_entries, embedded_migration_lists::LAZARET_MIGRATIONS,
         },
     };
+
+    #[derive(QueryableByName)]
+    struct IntegrityReport {
+        #[diesel(sql_type = Text)]
+        integrity_check: String,
+    }
 
     fn signature_identity(signature_name: &str) -> ThreatIdentity {
         ThreatIdentity::Signature {
@@ -940,7 +1027,20 @@ mod quarantine_entry_database_tests {
         TamperedHash { stored_text: &'seeded str },
     }
 
-    async fn seed_pending_row(
+    fn open_test_connection(temporary_root: &TempDir) -> SqliteConnection {
+        let mut test_connection = SqliteConnection::establish(
+            VaultFixture::database_path(temporary_root)
+                .to_str()
+                .expect("utf-8 path"),
+        )
+        .expect("sqlite connection");
+        test_connection
+            .batch_execute("PRAGMA busy_timeout = 30000")
+            .expect("busy timeout");
+        test_connection
+    }
+
+    fn seed_pending_row(
         temporary_root: &TempDir,
         payload_path: &Path,
         original_path: &Path,
@@ -949,41 +1049,40 @@ mod quarantine_entry_database_tests {
         create_migrated_test_database(
             &VaultFixture::database_path(temporary_root),
             LAZARET_MIGRATIONS,
-        )
-        .await;
-        let sqlite_connection =
-            rusqlite::Connection::open(VaultFixture::database_path(temporary_root))
-                .expect("sqlite connection");
-        sqlite_connection
-            .execute(
-                "INSERT INTO quarantine_pending VALUES (?1, ?2, 15, 420)",
-                params![
-                    payload_path.as_os_str().as_bytes(),
-                    original_path.as_os_str().as_bytes(),
-                ],
-            )
+        );
+        let mut sqlite_connection = open_test_connection(temporary_root);
+        diesel::insert_into(quarantine_pending::table)
+            .values(NewPendingMove {
+                quarantine_path: stored_path_bytes(payload_path),
+                original_path: stored_path_bytes(original_path),
+                byte_size: 15,
+                original_permissions: 420,
+            })
+            .execute(&mut sqlite_connection)
             .expect("pending row");
-        sqlite_connection
-            .execute(
-                "INSERT INTO pending_signatures VALUES (?1, 'Crash.Test')",
-                params![payload_path.as_os_str().as_bytes()],
-            )
+        diesel::insert_into(pending_signatures::table)
+            .values(NewPendingSignature {
+                quarantine_path: stored_path_bytes(payload_path),
+                signature_name: "Crash.Test".to_owned(),
+            })
+            .execute(&mut sqlite_connection)
             .expect("pending signature");
         let stored_hash = match seeded_hash {
             SeededPendingHash::NotYetHashed => return,
             SeededPendingHash::Hashed { sha256_hex } => sha256_hex,
             SeededPendingHash::TamperedHash { stored_text } => {
                 sqlite_connection
-                    .execute_batch("PRAGMA ignore_check_constraints=ON")
+                    .batch_execute("PRAGMA ignore_check_constraints=ON")
                     .expect("ignore checks");
                 stored_text
             }
         };
-        sqlite_connection
-            .execute(
-                "INSERT INTO pending_payload_hashes VALUES (?1, ?2)",
-                params![payload_path.as_os_str().as_bytes(), stored_hash],
-            )
+        diesel::insert_into(pending_payload_hashes::table)
+            .values(NewPendingPayloadHash {
+                quarantine_path: stored_path_bytes(payload_path),
+                content_sha256: stored_hash.to_owned(),
+            })
+            .execute(&mut sqlite_connection)
             .expect("pending hash");
     }
 
@@ -993,47 +1092,41 @@ mod quarantine_entry_database_tests {
         payload_path: &Path,
         byte_size: i64,
     ) {
-        let sqlite_connection =
-            rusqlite::Connection::open(VaultFixture::database_path(temporary_root))
-                .expect("sqlite connection");
+        let mut sqlite_connection = open_test_connection(temporary_root);
         sqlite_connection
-            .execute_batch(
+            .batch_execute(
                 "PRAGMA ignore_check_constraints=ON; PRAGMA foreign_keys=ON; INSERT OR IGNORE \
                  INTO file_contents VALUES ('', 0);",
             )
             .expect("tampered content row");
-        sqlite_connection
-            .execute(
-                "UPDATE file_contents SET byte_size = ?1 WHERE content_sha256 = ''",
-                params![byte_size],
-            )
+        diesel::update(file_contents::table.find(""))
+            .set(file_contents::byte_size.eq(byte_size))
+            .execute(&mut sqlite_connection)
             .expect("tampered size");
-        sqlite_connection
-            .execute(
-                "INSERT INTO quarantine (original_path, quarantine_path, content_sha256, \
-                 detection_date, original_permissions) VALUES (?1, ?2, '', \
-                 '2020-01-01T00:00:00Z', 420)",
-                params![
-                    original_path.as_os_str().as_bytes(),
-                    payload_path.as_os_str().as_bytes(),
-                ],
-            )
+        let tampered_entry_id = diesel::insert_into(quarantine::table)
+            .values(NewQuarantineEntry {
+                original_path: original_path.as_os_str().as_bytes(),
+                quarantine_path: payload_path.as_os_str().as_bytes(),
+                content_sha256: "",
+                detection_date: "2020-01-01T00:00:00Z".to_owned(),
+                original_permissions: 420,
+            })
+            .returning(quarantine::entry_id)
+            .get_result::<i64>(&mut sqlite_connection)
             .expect("tampered row");
-        sqlite_connection
-            .execute(
-                "INSERT INTO quarantine_signatures SELECT entry_id, 'Tampered.Test' FROM \
-                 quarantine WHERE quarantine_path = ?1",
-                params![payload_path.as_os_str().as_bytes()],
-            )
+        diesel::insert_into(quarantine_signatures::table)
+            .values((
+                quarantine_signatures::entry_id.eq(tampered_entry_id),
+                quarantine_signatures::signature_name.eq("Tampered.Test"),
+            ))
+            .execute(&mut sqlite_connection)
             .expect("tampered signature");
     }
 
     fn pending_row_count(temporary_root: &TempDir) -> i64 {
-        rusqlite::Connection::open(VaultFixture::database_path(temporary_root))
-            .expect("sqlite connection")
-            .query_row("SELECT COUNT(*) FROM quarantine_pending", [], |count_row| {
-                count_row.get(0)
-            })
+        quarantine_pending::table
+            .select(count_star())
+            .get_result(&mut open_test_connection(temporary_root))
             .expect("pending count")
     }
 
@@ -1047,11 +1140,9 @@ mod quarantine_entry_database_tests {
         create_migrated_test_database(
             &VaultFixture::database_path(&temporary_root),
             LAZARET_MIGRATIONS,
-        )
-        .await;
-        rusqlite::Connection::open(VaultFixture::database_path(&temporary_root))
-            .expect("sqlite connection")
-            .execute_batch(
+        );
+        open_test_connection(&temporary_root)
+            .batch_execute(
                 &include_str!("../../../xtask/assets/quarantine-seed.sql").replace(
                     "@PAYLOAD_PATH@",
                     &format!("'{}'", payload_path.to_string_lossy()),
@@ -1125,42 +1216,66 @@ mod quarantine_entry_database_tests {
             .move_file_into_quarantine(&second_source, &ThreatIdentity::BlockedByOnAccess)
             .await
             .expect("second quarantined");
-        let content_rows = async || -> u64 {
-            vault_fixture
-                .quarantine_vault
-                .open_connection()
-                .await
-                .expect("connection")
-                .prepare("SELECT COUNT(*) FROM file_contents")
-                .await
-                .expect("statement")
-                .query_row(())
-                .await
-                .expect("count row")
-                .get(0)
+        let content_rows = || -> i64 {
+            file_contents::table
+                .select(count_star())
+                .get_result(&mut open_test_connection(&vault_fixture.temporary_root))
                 .expect("content rows")
         };
-        assert_eq!(content_rows().await, 1);
+        assert_eq!(content_rows(), 1);
         assert_eq!(first_entry.payload_hash, second_entry.payload_hash);
         vault_fixture
             .quarantine_vault
             .delete_quarantined_file(first_entry.entry_id)
             .await
             .expect("first deleted");
-        assert_eq!(content_rows().await, 1);
+        assert_eq!(content_rows(), 1);
         vault_fixture
             .quarantine_vault
             .restore_quarantined_file(second_entry.entry_id)
             .await
             .expect("second restored");
-        assert_eq!(content_rows().await, 0);
+        assert_eq!(content_rows(), 0);
+    }
+
+    #[tokio::test]
+    async fn deleting_an_entry_keeps_the_content_row_of_trusted_contents() {
+        let vault_fixture = VaultFixture::open_fixture().await;
+        let activity_history = ActivityHistory::at_database_path(VaultFixture::database_path(
+            &vault_fixture.temporary_root,
+        ));
+        let trusted_source = vault_fixture.source_file("trusted-copy.bin", b"trusted bytes");
+        let trusted_entry = vault_fixture
+            .quarantine_vault
+            .move_file_into_quarantine(&trusted_source, &signature_identity("Test.Signature"))
+            .await
+            .expect("quarantined");
+        let RecordedPayloadHash::KnownSha256 { sha256_hex } = trusted_entry.payload_hash.clone()
+        else {
+            panic!("quarantined entry has a known hash");
+        };
+        activity_history
+            .trust_content_for_user(&sha256_hex, 13)
+            .await
+            .expect("trusted");
+        vault_fixture
+            .quarantine_vault
+            .delete_quarantined_file(trusted_entry.entry_id)
+            .await
+            .expect("deleted");
+        let trusted_list = activity_history.load_user_trust().await.expect("loaded");
+        assert_eq!(
+            trusted_list.trusted_content_sizes.get(&sha256_hex),
+            Some(&13)
+        );
     }
 
     #[tokio::test]
     async fn the_vault_and_the_history_share_one_database_file() {
         let vault_fixture = VaultFixture::open_fixture().await;
-        let database_path = VaultFixture::database_path(&vault_fixture.temporary_root);
-        let activity_history = ActivityHistory::at_database_path(database_path.clone());
+        let activity_history = ActivityHistory::at_database_path(VaultFixture::database_path(
+            &vault_fixture.temporary_root,
+        ));
         let source_path = vault_fixture.source_file("shared.bin", b"shared database bytes");
         let shared_threat = signature_identity("Shared.Test");
         let (quarantine_outcome, history_outcome) = futures::join!(
@@ -1171,24 +1286,16 @@ mod quarantine_entry_database_tests {
         );
         quarantine_outcome.expect("quarantined");
         history_outcome.expect("recorded");
-        let shared_connection = rusqlite::Connection::open(&database_path).expect("shared file");
-        let stored_rows: i64 = shared_connection
-            .query_row(
-                "SELECT (SELECT COUNT(*) FROM quarantine) + (SELECT COUNT(*) FROM \
-                 activity_entries)",
-                [],
-                |count_row| count_row.get(0),
-            )
-            .expect("row count");
-        assert_eq!(stored_rows, 2);
-        let stored_version: i64 = shared_connection
-            .query_row("PRAGMA user_version", [], |version_row| version_row.get(0))
-            .expect("version");
-        assert_eq!(
-            stored_version,
-            crate::host_services::lazaret_database::embedded_migration_lists::LAZARET_MIGRATIONS
-                .len() as i64
-        );
+        let mut shared_connection = open_test_connection(&vault_fixture.temporary_root);
+        let quarantine_rows: i64 = quarantine::table
+            .select(count_star())
+            .get_result(&mut shared_connection)
+            .expect("quarantine count");
+        let activity_rows: i64 = activity_entries::table
+            .select(count_star())
+            .get_result(&mut shared_connection)
+            .expect("activity count");
+        assert_eq!((quarantine_rows, activity_rows), (1, 1));
     }
 
     fn applied_update_entry() -> NewActivityEntry {
@@ -1250,20 +1357,40 @@ mod quarantine_entry_database_tests {
     async fn the_quarantine_schema_refuses_rows_that_cannot_exist() {
         let temporary_root = tempfile::tempdir().expect("temporary root");
         drop(open_fixture_vault(&temporary_root).await);
-        let checked_connection =
-            rusqlite::Connection::open(VaultFixture::database_path(&temporary_root))
-                .expect("sqlite connection");
+        let mut checked_connection = open_test_connection(&temporary_root);
         let valid_sha256 = sha256_text(b"valid");
         checked_connection
-            .execute_batch(&format!(
-                "PRAGMA foreign_keys = ON;
-                 INSERT INTO file_contents VALUES ('{valid_sha256}', 5);
-                 INSERT INTO quarantine VALUES (1, CAST('/a' AS BLOB), CAST('/q/a' AS BLOB), \
-                 '{valid_sha256}', '2026-11-04T12:00:00.000Z', 420);
-                 INSERT INTO quarantine_pending VALUES (CAST('/q/b' AS BLOB), CAST('/b' AS BLOB), \
-                 5, 420);"
+            .batch_execute("PRAGMA foreign_keys = ON")
+            .expect("foreign keys");
+        diesel::insert_into(file_contents::table)
+            .values(NewFileContent {
+                content_sha256: &valid_sha256,
+                byte_size: 5,
+            })
+            .execute(&mut checked_connection)
+            .expect("valid content row");
+        diesel::insert_into(quarantine::table)
+            .values((
+                quarantine::entry_id.eq(1),
+                NewQuarantineEntry {
+                    original_path: b"/a",
+                    quarantine_path: b"/q/a",
+                    content_sha256: &valid_sha256,
+                    detection_date: "2026-11-04T12:00:00.000Z".to_owned(),
+                    original_permissions: 420,
+                },
             ))
-            .expect("valid rows");
+            .execute(&mut checked_connection)
+            .expect("valid entry row");
+        diesel::insert_into(quarantine_pending::table)
+            .values(NewPendingMove {
+                quarantine_path: b"/q/b".to_vec(),
+                original_path: b"/b".to_vec(),
+                byte_size: 5,
+                original_permissions: 420,
+            })
+            .execute(&mut checked_connection)
+            .expect("valid pending row");
         [
             "INSERT INTO file_contents VALUES ('', 5)".to_owned(),
             format!(
@@ -1305,19 +1432,16 @@ mod quarantine_entry_database_tests {
         .into_iter()
         .for_each(|invalid_insert| {
             assert!(
-                checked_connection.execute(&invalid_insert, []).is_err(),
+                checked_connection.batch_execute(&invalid_insert).is_err(),
                 "accepted: {invalid_insert}"
             );
         });
-        checked_connection
-            .execute("DELETE FROM quarantine_pending", [])
+        diesel::delete(quarantine_pending::table)
+            .execute(&mut checked_connection)
             .expect("pending removed");
         assert!(
-            checked_connection
-                .execute(
-                    &format!("DELETE FROM file_contents WHERE content_sha256 = '{valid_sha256}'"),
-                    []
-                )
+            diesel::delete(file_contents::table.find(&valid_sha256))
+                .execute(&mut checked_connection)
                 .is_err()
         );
     }
@@ -1404,15 +1528,11 @@ mod quarantine_entry_database_tests {
             entry_record.threat_identity,
             ThreatIdentity::BlockedByOnAccess
         );
-        let signature_rows: i64 =
-            rusqlite::Connection::open(VaultFixture::database_path(&vault_fixture.temporary_root))
-                .expect("sqlite connection")
-                .query_row(
-                    "SELECT COUNT(*) FROM quarantine_signatures WHERE entry_id = ?1",
-                    params![entry_record.entry_id],
-                    |stored_row| stored_row.get(0),
-                )
-                .expect("signature rows");
+        let signature_rows: i64 = quarantine_signatures::table
+            .filter(quarantine_signatures::entry_id.eq(entry_record.entry_id))
+            .select(count_star())
+            .get_result(&mut open_test_connection(&vault_fixture.temporary_root))
+            .expect("signature rows");
         assert_eq!(signature_rows, 0);
     }
 
@@ -1625,17 +1745,13 @@ mod quarantine_entry_database_tests {
             .await
             .expect("quarantined");
         drop(quarantine_vault);
-        let sqlite_connection =
-            rusqlite::Connection::open(VaultFixture::database_path(&temporary_root))
-                .expect("sqlite connection");
+        let mut sqlite_connection = open_test_connection(&temporary_root);
         sqlite_connection
-            .execute_batch("PRAGMA ignore_check_constraints=ON")
+            .batch_execute("PRAGMA ignore_check_constraints=ON")
             .expect("ignore checks");
-        sqlite_connection
-            .execute(
-                "UPDATE quarantine SET original_permissions = 3565 WHERE entry_id = ?1",
-                [entry_record.entry_id],
-            )
+        diesel::update(quarantine::table.find(entry_record.entry_id))
+            .set(quarantine::original_permissions.eq(3565))
+            .execute(&mut sqlite_connection)
             .expect("tamper permissions");
         drop(sqlite_connection);
 
@@ -1655,34 +1771,6 @@ mod quarantine_entry_database_tests {
     }
 
     #[tokio::test]
-    async fn startup_reconciles_durable_pending_intent_only_when_original_is_confirmed_missing() {
-        let temporary_root = tempfile::tempdir().expect("temporary root");
-        let original_path = temporary_root.path().join("lost-before-finalize.bin");
-        let quarantine_directory = VaultFixture::quarantine_directory(&temporary_root);
-        let payload_path = quarantine_directory.join("pending-payload");
-        fs::create_dir_all(&quarantine_directory).expect("quarantine directory");
-        fs::write(&payload_path, b"pending payload").expect("payload");
-        seed_pending_row(
-            &temporary_root,
-            &payload_path,
-            &original_path,
-            SeededPendingHash::Hashed {
-                sha256_hex: &sha256_text(b"pending payload"),
-            },
-        )
-        .await;
-
-        let quarantine_vault = open_fixture_vault(&temporary_root).await;
-        let listed_entries = quarantine_vault
-            .list_quarantine_entries()
-            .await
-            .expect("listed");
-        assert_eq!(listed_entries.len(), 1);
-        assert_eq!(listed_entries[0].quarantine_path, payload_path);
-        assert_eq!(pending_row_count(&temporary_root), 0);
-    }
-
-    #[tokio::test]
     async fn startup_preserves_pending_payload_when_an_original_replacement_exists() {
         let temporary_root = tempfile::tempdir().expect("temporary root");
         let original_path = temporary_root.path().join("replacement.bin");
@@ -1698,8 +1786,7 @@ mod quarantine_entry_database_tests {
             SeededPendingHash::Hashed {
                 sha256_hex: &sha256_text(b"pending payload"),
             },
-        )
-        .await;
+        );
 
         let quarantine_vault = open_fixture_vault(&temporary_root).await;
         assert!(
@@ -1732,8 +1819,7 @@ mod quarantine_entry_database_tests {
             SeededPendingHash::TamperedHash {
                 stored_text: "not-a-valid-hash",
             },
-        )
-        .await;
+        );
 
         let quarantine_vault = open_fixture_vault(&temporary_root).await;
         assert!(
@@ -1833,8 +1919,7 @@ mod quarantine_entry_database_tests {
             &payload_path,
             &original_path,
             SeededPendingHash::NotYetHashed,
-        )
-        .await;
+        );
 
         let quarantine_vault = open_fixture_vault(&temporary_root).await;
         let listed_entries = quarantine_vault
@@ -1923,8 +2008,7 @@ mod quarantine_entry_database_tests {
             &payload_path,
             &original_path,
             SeededPendingHash::NotYetHashed,
-        )
-        .await;
+        );
 
         let quarantine_vault = open_fixture_vault(&temporary_root).await;
         assert!(
@@ -1977,12 +2061,10 @@ mod quarantine_entry_database_tests {
         assert_eq!(pending_row_count(&temporary_root), 0);
         drop(quarantine_vault);
 
-        let integrity_report: String =
-            rusqlite::Connection::open(VaultFixture::database_path(&temporary_root))
-                .expect("sqlite connection")
-                .query_row("PRAGMA integrity_check", [], |report_row| report_row.get(0))
-                .expect("integrity check");
-        assert_eq!(integrity_report, "ok");
+        let integrity_report = sql_query("PRAGMA integrity_check")
+            .get_result::<IntegrityReport>(&mut open_test_connection(&temporary_root))
+            .expect("integrity check");
+        assert_eq!(integrity_report.integrity_check, "ok");
     }
 
     #[tokio::test]

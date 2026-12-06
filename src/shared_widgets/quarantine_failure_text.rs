@@ -56,6 +56,9 @@ pub fn describe_quarantine_failure(
         QuarantineMoveFailure::FileOperationFailed(file_failure) => {
             translated_messages::widgets::file_operation_failed(message_catalog, file_failure)
         }
+        QuarantineMoveFailure::DatabaseOpeningFailed(opening_failure) => {
+            translated_messages::widgets::database_opening_failed(message_catalog, opening_failure)
+        }
         QuarantineMoveFailure::DatabaseOperationFailed(database_failure) => {
             translated_messages::widgets::database_operation_failed(
                 message_catalog,
@@ -109,9 +112,6 @@ pub fn describe_quarantine_failure(
         }
         QuarantineMoveFailure::ProtectedRestoreDestination => {
             translated_messages::widgets::protected_restore_destination(message_catalog)
-        }
-        QuarantineMoveFailure::StoredPathUnreadable { .. } => {
-            translated_messages::widgets::stored_path_unreadable(message_catalog)
         }
         QuarantineMoveFailure::VaultSchemaUnusable(migration_failure) => {
             describe_migration_failure(message_catalog, migration_failure)

@@ -1,336 +1,398 @@
-use turso::{
-    Connection,
-    transaction::{Transaction, TransactionBehavior},
+use diesel::{
+    connection::SimpleConnection,
+    migration::{MigrationSource, MigrationVersion},
+    prelude::*,
+    sql_query,
+    sql_types::Integer,
+    sqlite::{Sqlite, SqliteConnection},
 };
+use diesel_migrations::MigrationHarness;
 
-use crate::host_services::lazaret_database::embedded_migration_lists::EmbeddedMigration;
+diesel::table! {
+    __diesel_schema_migrations (version) {
+        version -> Text,
+    }
+}
+
+pub const DIESEL_MANAGED_USER_VERSION: i32 = 1000;
+const NUMBERED_MIGRATION_ERA_COUNT: i32 = 2;
+
+pub type MigrationToolFailure = Box<dyn std::error::Error + Send + Sync>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DatabaseMigrationFailure {
     #[error(
-        "the database has schema version {found_version}, newer than version {known_version} that \
-         this Lazaret knows"
+        "the database was migrated by a newer Lazaret, which applied migration {unknown_version} \
+         that this Lazaret doesn't know"
     )]
-    DatabaseFromNewerRelease {
-        found_version: i64,
-        known_version: i64,
-    },
-    #[error("the database migration {migration_name} failed: {database_failure}")]
-    MigrationStepFailed {
-        migration_name: &'static str,
-        database_failure: turso::Error,
-    },
+    DatabaseFromNewerRelease { unknown_version: String },
+    #[error("the database has schema version {found_version}, which no Lazaret release wrote")]
+    UnrecognisedSchemaVersion { found_version: i32 },
+    #[error("the database migrations failed: {0}")]
+    MigrationRunFailed(MigrationToolFailure),
     #[error("the database schema version could not be checked: {0}")]
-    VersionCheckFailed(#[from] turso::Error),
+    VersionCheckFailed(#[from] diesel::result::Error),
 }
 
-enum MigrationProgress {
-    SchemaCurrent,
-    MigrationApplied { migration_name: &'static str },
+#[derive(QueryableByName)]
+struct StoredUserVersion {
+    #[diesel(sql_type = Integer)]
+    user_version: i32,
 }
 
-async fn stored_schema_version(
-    migration_transaction: &Transaction<'_>,
-) -> Result<i64, turso::Error> {
-    migration_transaction
-        .prepare("PRAGMA user_version")
-        .await?
-        .query_row(())
-        .await?
-        .get(0)
+fn stored_user_version(sqlite_connection: &mut SqliteConnection) -> QueryResult<i32> {
+    sql_query("PRAGMA user_version")
+        .get_result::<StoredUserVersion>(sqlite_connection)
+        .map(|stored_row| stored_row.user_version)
 }
 
-async fn apply_migration_step(
-    migration_transaction: &Transaction<'_>,
-    pending_migration: &EmbeddedMigration,
-    reached_version: i64,
+fn ordered_migration_versions(
+    migration_source: &impl MigrationSource<Sqlite>,
+) -> Result<Vec<MigrationVersion<'static>>, DatabaseMigrationFailure> {
+    let mut known_versions = migration_source
+        .migrations()
+        .map_err(DatabaseMigrationFailure::MigrationRunFailed)?
+        .iter()
+        .map(|known_migration| known_migration.name().version().as_owned())
+        .collect::<Vec<_>>();
+    known_versions.sort();
+    Ok(known_versions)
+}
+
+fn adopt_numbered_migration_history(
+    sqlite_connection: &mut SqliteConnection,
+    known_versions: &[MigrationVersion<'static>],
+    adopted_count: usize,
 ) -> Result<(), DatabaseMigrationFailure> {
-    let step_failure = |database_failure| DatabaseMigrationFailure::MigrationStepFailed {
-        migration_name: pending_migration.migration_name,
-        database_failure,
-    };
-    migration_transaction
-        .execute_batch(pending_migration.migration_sql)
-        .await
-        .map_err(step_failure)?;
-    migration_transaction
-        .execute_batch(&format!("PRAGMA user_version = {reached_version}"))
-        .await
-        .map_err(step_failure)
+    sqlite_connection
+        .applied_migrations()
+        .map_err(DatabaseMigrationFailure::MigrationRunFailed)?;
+    let adopted_version_rows = known_versions
+        .iter()
+        .take(adopted_count)
+        .map(|adopted_version| __diesel_schema_migrations::version.eq(adopted_version.to_string()))
+        .collect::<Vec<_>>();
+    diesel::insert_or_ignore_into(__diesel_schema_migrations::table)
+        .values(adopted_version_rows)
+        .execute(sqlite_connection)?;
+    Ok(())
 }
 
-async fn advance_schema_once(
-    migration_transaction: &Transaction<'_>,
-    ordered_migrations: &[EmbeddedMigration],
-) -> Result<MigrationProgress, DatabaseMigrationFailure> {
-    let known_version = i64::try_from(ordered_migrations.len()).unwrap_or(i64::MAX);
-    let applied_version = stored_schema_version(migration_transaction).await?;
-    if applied_version > known_version || applied_version < 0 {
-        return Err(DatabaseMigrationFailure::DatabaseFromNewerRelease {
-            found_version: applied_version,
-            known_version,
-        });
-    }
-    let pending_migration = usize::try_from(applied_version)
-        .ok()
-        .and_then(|applied_count| ordered_migrations.get(applied_count));
-    match pending_migration {
-        Some(pending_migration) => {
-            apply_migration_step(
-                migration_transaction,
-                pending_migration,
-                applied_version + 1,
-            )
-            .await?;
-            Ok(MigrationProgress::MigrationApplied {
-                migration_name: pending_migration.migration_name,
-            })
-        }
-        None => Ok(MigrationProgress::SchemaCurrent),
+fn refuse_unknown_applied_versions(
+    sqlite_connection: &mut SqliteConnection,
+    known_versions: &[MigrationVersion<'static>],
+) -> Result<(), DatabaseMigrationFailure> {
+    let unknown_applied_version = sqlite_connection
+        .applied_migrations()
+        .map_err(DatabaseMigrationFailure::MigrationRunFailed)?
+        .into_iter()
+        .find(|applied_version| !known_versions.contains(applied_version));
+    match unknown_applied_version {
+        Some(unknown_version) => Err(DatabaseMigrationFailure::DatabaseFromNewerRelease {
+            unknown_version: unknown_version.to_string(),
+        }),
+        None => Ok(()),
     }
 }
 
-pub async fn apply_pending_migrations(
-    database_connection: &mut Connection,
-    ordered_migrations: &[EmbeddedMigration],
+fn migrate_inside_transaction(
+    sqlite_connection: &mut SqliteConnection,
+    migration_source: impl MigrationSource<Sqlite>,
 ) -> Result<(), DatabaseMigrationFailure> {
-    loop {
-        let migration_transaction = database_connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
-        match advance_schema_once(&migration_transaction, ordered_migrations).await {
-            Ok(MigrationProgress::MigrationApplied { migration_name }) => migration_transaction
-                .commit()
-                .await
-                .map_err(
-                    |database_failure| DatabaseMigrationFailure::MigrationStepFailed {
-                        migration_name,
-                        database_failure,
-                    },
-                )?,
-            Ok(MigrationProgress::SchemaCurrent) => {
-                migration_transaction.rollback().await?;
-                return Ok(());
-            }
-            Err(migration_failure) => {
-                migration_transaction.rollback().await?;
-                return Err(migration_failure);
-            }
+    let known_versions = ordered_migration_versions(&migration_source)?;
+    match stored_user_version(sqlite_connection)? {
+        0 | DIESEL_MANAGED_USER_VERSION => {}
+        numbered_version @ 1..=NUMBERED_MIGRATION_ERA_COUNT => adopt_numbered_migration_history(
+            sqlite_connection,
+            &known_versions,
+            usize::try_from(numbered_version).unwrap_or(usize::MAX),
+        )?,
+        found_version => {
+            return Err(DatabaseMigrationFailure::UnrecognisedSchemaVersion { found_version });
         }
     }
+    refuse_unknown_applied_versions(sqlite_connection, &known_versions)?;
+    sqlite_connection
+        .run_pending_migrations(migration_source)
+        .map_err(DatabaseMigrationFailure::MigrationRunFailed)?;
+    sqlite_connection.batch_execute(&format!(
+        "PRAGMA user_version = {DIESEL_MANAGED_USER_VERSION}"
+    ))?;
+    Ok(())
+}
+
+pub fn apply_pending_migrations(
+    sqlite_connection: &mut SqliteConnection,
+    migration_source: impl MigrationSource<Sqlite>,
+) -> Result<(), DatabaseMigrationFailure> {
+    sqlite_connection.immediate_transaction(|transaction_connection| {
+        migrate_inside_transaction(transaction_connection, migration_source)
+    })
 }
 
 #[cfg(test)]
-pub async fn create_migrated_test_database(
+pub fn create_migrated_test_database(
     database_path: &std::path::Path,
-    ordered_migrations: &[EmbeddedMigration],
+    migration_source: impl MigrationSource<Sqlite>,
 ) {
     std::fs::create_dir_all(database_path.parent().expect("database folder"))
         .expect("database folder");
-    let test_database = turso::Builder::new_local(database_path.to_str().expect("utf-8 path"))
-        .build()
-        .await
-        .expect("test database");
-    let mut test_connection = test_database.connect().expect("test connection");
-    apply_pending_migrations(&mut test_connection, ordered_migrations)
-        .await
+    let mut test_connection =
+        SqliteConnection::establish(database_path.to_str().expect("utf-8 path"))
+            .expect("test database");
+    apply_pending_migrations(&mut test_connection, migration_source)
         .expect("migrated test database");
 }
 
 #[cfg(test)]
 mod database_migration_runner_tests {
-    use std::time::Duration;
-
-    use turso::Builder;
+    use diesel::dsl::count_star;
 
     use super::*;
-    use crate::host_services::lazaret_database::embedded_migration_lists::LAZARET_MIGRATIONS;
+    use crate::host_services::lazaret_database::{
+        database_schema::ignored_signatures,
+        embedded_migration_lists::{
+            FAILING_SECOND_STEP_TEST_MIGRATIONS, LAZARET_MIGRATIONS, TWO_STEP_TEST_MIGRATIONS,
+        },
+    };
 
-    const TWO_STEP_MIGRATIONS: &[EmbeddedMigration] = &[
-        EmbeddedMigration {
-            migration_name: "first_step",
-            migration_sql: "CREATE TABLE first_step_rows (row_text TEXT NOT NULL);",
-        },
-        EmbeddedMigration {
-            migration_name: "second_step",
-            migration_sql: "CREATE TABLE second_step_rows (row_text TEXT NOT NULL);",
-        },
-    ];
+    const NUMBERED_BASELINE_SQL: &str =
+        include_str!("../../../migrations/2026-11-07-170307_baseline/up.sql");
+    const NUMBERED_PER_USER_TRUST_SQL: &str =
+        include_str!("../../../migrations/2026-11-08-110436_per_user_trust/up.sql");
 
-    const FAILING_SECOND_STEP: &[EmbeddedMigration] = &[
-        EmbeddedMigration {
-            migration_name: "first_step",
-            migration_sql: "CREATE TABLE first_step_rows (row_text TEXT NOT NULL);",
-        },
-        EmbeddedMigration {
-            migration_name: "broken_step",
-            migration_sql: "CREATE TABLE half_done_rows (row_text TEXT NOT NULL);
-                            INSERT INTO missing_rows VALUES ('never');",
-        },
-    ];
+    diesel::table! {
+        sqlite_schema (schema_object_name) {
+            #[sql_name = "type"]
+            schema_object_kind -> Text,
+            #[sql_name = "name"]
+            schema_object_name -> Text,
+        }
+    }
 
-    async fn open_test_connection(database_path: &std::path::Path) -> Connection {
-        let test_database = Builder::new_local(database_path.to_str().expect("utf-8 path"))
-            .build()
-            .await
-            .expect("database");
-        let test_connection = test_database.connect().expect("connection");
+    diesel::table! {
+        second_step_rows (row_text) {
+            row_text -> Text,
+        }
+    }
+
+    fn open_test_connection(database_path: &std::path::Path) -> SqliteConnection {
+        let mut test_connection =
+            SqliteConnection::establish(database_path.to_str().expect("utf-8 path"))
+                .expect("connection");
         test_connection
-            .busy_timeout(Duration::from_secs(30))
+            .batch_execute("PRAGMA busy_timeout = 30000")
             .expect("busy timeout");
         test_connection
     }
 
-    async fn stored_user_version(test_connection: &Connection) -> i64 {
-        test_connection
-            .prepare("PRAGMA user_version")
-            .await
-            .expect("version query")
-            .query_row(())
-            .await
-            .expect("version row")
-            .get(0)
-            .expect("version value")
+    fn table_exists(test_connection: &mut SqliteConnection, table_name: &str) -> bool {
+        diesel::select(diesel::dsl::exists(
+            sqlite_schema::table
+                .filter(sqlite_schema::schema_object_kind.eq("table"))
+                .filter(sqlite_schema::schema_object_name.eq(table_name)),
+        ))
+        .get_result::<bool>(test_connection)
+        .expect("table lookup")
     }
 
-    async fn table_exists(test_connection: &Connection, table_name: &str) -> bool {
-        let matching_count: i64 = test_connection
-            .prepare("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = ?1")
-            .await
-            .expect("table query")
-            .query_row((table_name,))
-            .await
-            .expect("table row")
-            .get(0)
-            .expect("table count");
-        matching_count == 1
+    fn applied_version_texts(test_connection: &mut SqliteConnection) -> Vec<String> {
+        let mut version_texts = test_connection
+            .applied_migrations()
+            .expect("applied migrations")
+            .into_iter()
+            .map(|applied_version| applied_version.to_string())
+            .collect::<Vec<_>>();
+        version_texts.sort();
+        version_texts
     }
 
-    #[tokio::test]
-    async fn a_fresh_database_reaches_the_latest_version() {
+    fn numbered_era_database(database_path: &std::path::Path, reached_version: i32) {
+        let mut numbered_connection = open_test_connection(database_path);
+        [NUMBERED_BASELINE_SQL, NUMBERED_PER_USER_TRUST_SQL]
+            .iter()
+            .take(usize::try_from(reached_version).expect("version"))
+            .for_each(|numbered_step| {
+                numbered_connection
+                    .batch_execute(numbered_step)
+                    .expect("numbered step");
+            });
+        numbered_connection
+            .batch_execute(&format!("PRAGMA user_version = {reached_version}"))
+            .expect("numbered version");
+    }
+
+    #[test]
+    fn a_fresh_database_reaches_the_latest_version() {
         let temporary_root = tempfile::tempdir().expect("temporary root");
-        let database_path = temporary_root.path().join("fresh.db");
-        let mut test_connection = open_test_connection(&database_path).await;
-        apply_pending_migrations(&mut test_connection, LAZARET_MIGRATIONS)
-            .await
-            .expect("migrated");
-        assert_eq!(stored_user_version(&test_connection).await, 2);
-        assert!(table_exists(&test_connection, "activity_entries").await);
-        assert!(table_exists(&test_connection, "submissions").await);
-        assert!(table_exists(&test_connection, "trusted_contents").await);
-        assert!(table_exists(&test_connection, "ignored_signatures").await);
+        let mut test_connection = open_test_connection(&temporary_root.path().join("fresh.db"));
+        apply_pending_migrations(&mut test_connection, LAZARET_MIGRATIONS).expect("migrated");
+        assert_eq!(
+            applied_version_texts(&mut test_connection),
+            ["20261107170307", "20261108110436"]
+        );
+        assert_eq!(
+            stored_user_version(&mut test_connection).expect("version"),
+            DIESEL_MANAGED_USER_VERSION
+        );
+        [
+            "activity_entries",
+            "submissions",
+            "trusted_contents",
+            "ignored_signatures",
+        ]
+        .iter()
+        .for_each(|table_name| assert!(table_exists(&mut test_connection, table_name)));
     }
 
-    #[tokio::test]
-    async fn reopening_a_current_database_changes_nothing() {
+    #[test]
+    fn reopening_a_current_database_changes_nothing() {
         let temporary_root = tempfile::tempdir().expect("temporary root");
         let database_path = temporary_root.path().join("reopened.db");
-        let mut first_connection = open_test_connection(&database_path).await;
-        apply_pending_migrations(&mut first_connection, TWO_STEP_MIGRATIONS)
-            .await
+        let mut first_connection = open_test_connection(&database_path);
+        apply_pending_migrations(&mut first_connection, TWO_STEP_TEST_MIGRATIONS)
             .expect("first open");
-        first_connection
-            .execute("INSERT INTO second_step_rows VALUES ('kept')", ())
-            .await
+        diesel::insert_into(second_step_rows::table)
+            .values(second_step_rows::row_text.eq("kept"))
+            .execute(&mut first_connection)
             .expect("row");
         drop(first_connection);
-        let mut second_connection = open_test_connection(&database_path).await;
-        apply_pending_migrations(&mut second_connection, TWO_STEP_MIGRATIONS)
-            .await
+        let mut second_connection = open_test_connection(&database_path);
+        apply_pending_migrations(&mut second_connection, TWO_STEP_TEST_MIGRATIONS)
             .expect("second open");
-        assert_eq!(stored_user_version(&second_connection).await, 2);
-        let kept_rows: i64 = second_connection
-            .prepare("SELECT COUNT(*) FROM second_step_rows")
-            .await
-            .expect("count query")
-            .query_row(())
-            .await
-            .expect("count row")
-            .get(0)
+        let kept_rows = second_step_rows::table
+            .select(count_star())
+            .get_result::<i64>(&mut second_connection)
             .expect("count");
         assert_eq!(kept_rows, 1);
+        assert_eq!(applied_version_texts(&mut second_connection).len(), 2);
     }
 
-    #[tokio::test]
-    async fn a_database_at_an_earlier_version_gets_only_the_later_steps() {
+    #[test]
+    fn a_numbered_era_database_at_the_last_version_is_adopted_without_rerunning() {
+        let temporary_root = tempfile::tempdir().expect("temporary root");
+        let database_path = temporary_root.path().join("numbered.db");
+        numbered_era_database(&database_path, 2);
+        let mut test_connection = open_test_connection(&database_path);
+        diesel::insert_into(ignored_signatures::table)
+            .values((
+                ignored_signatures::signature_name.eq("Win.Test.Kept"),
+                ignored_signatures::ignored_at_unix.eq(7),
+            ))
+            .execute(&mut test_connection)
+            .expect("row");
+        apply_pending_migrations(&mut test_connection, LAZARET_MIGRATIONS).expect("adopted");
+        assert_eq!(
+            applied_version_texts(&mut test_connection),
+            ["20261107170307", "20261108110436"]
+        );
+        assert_eq!(
+            stored_user_version(&mut test_connection).expect("version"),
+            DIESEL_MANAGED_USER_VERSION
+        );
+        let kept_signatures = ignored_signatures::table
+            .select(count_star())
+            .get_result::<i64>(&mut test_connection)
+            .expect("count");
+        assert_eq!(kept_signatures, 1);
+    }
+
+    #[test]
+    fn a_numbered_era_database_at_an_earlier_version_gets_only_the_later_steps() {
         let temporary_root = tempfile::tempdir().expect("temporary root");
         let database_path = temporary_root.path().join("earlier.db");
-        let mut test_connection = open_test_connection(&database_path).await;
-        apply_pending_migrations(&mut test_connection, &TWO_STEP_MIGRATIONS[..1])
-            .await
-            .expect("first step");
-        assert_eq!(stored_user_version(&test_connection).await, 1);
-        apply_pending_migrations(&mut test_connection, TWO_STEP_MIGRATIONS)
-            .await
-            .expect("second step");
-        assert_eq!(stored_user_version(&test_connection).await, 2);
-        assert!(table_exists(&test_connection, "second_step_rows").await);
+        numbered_era_database(&database_path, 1);
+        let mut test_connection = open_test_connection(&database_path);
+        assert!(!table_exists(&mut test_connection, "trusted_contents"));
+        apply_pending_migrations(&mut test_connection, LAZARET_MIGRATIONS).expect("upgraded");
+        assert!(table_exists(&mut test_connection, "trusted_contents"));
+        assert_eq!(applied_version_texts(&mut test_connection).len(), 2);
     }
 
-    #[tokio::test]
-    async fn a_database_from_a_newer_release_is_refused() {
+    #[test]
+    fn a_database_with_an_unknown_numbered_version_is_refused() {
         let temporary_root = tempfile::tempdir().expect("temporary root");
-        let database_path = temporary_root.path().join("newer.db");
-        let mut test_connection = open_test_connection(&database_path).await;
+        let mut test_connection = open_test_connection(&temporary_root.path().join("odd.db"));
         test_connection
-            .execute_batch(
+            .batch_execute(
                 "CREATE TABLE future_rows (row_text TEXT NOT NULL); PRAGMA user_version = 7;",
             )
-            .await
-            .expect("newer schema");
-        let migration_failure = apply_pending_migrations(&mut test_connection, TWO_STEP_MIGRATIONS)
-            .await
+            .expect("odd schema");
+        let migration_failure =
+            apply_pending_migrations(&mut test_connection, TWO_STEP_TEST_MIGRATIONS)
+                .expect_err("refused");
+        assert!(matches!(
+            migration_failure,
+            DatabaseMigrationFailure::UnrecognisedSchemaVersion { found_version: 7 }
+        ));
+        assert_eq!(
+            stored_user_version(&mut test_connection).expect("version"),
+            7
+        );
+        assert!(!table_exists(&mut test_connection, "first_step_rows"));
+    }
+
+    #[test]
+    fn a_database_from_a_newer_release_is_refused() {
+        let temporary_root = tempfile::tempdir().expect("temporary root");
+        let mut test_connection = open_test_connection(&temporary_root.path().join("newer.db"));
+        apply_pending_migrations(&mut test_connection, TWO_STEP_TEST_MIGRATIONS).expect("current");
+        diesel::insert_into(__diesel_schema_migrations::table)
+            .values(__diesel_schema_migrations::version.eq("20991231235959"))
+            .execute(&mut test_connection)
+            .expect("future step");
+        let migration_failure = apply_pending_migrations(&mut test_connection, LAZARET_MIGRATIONS)
             .expect_err("refused");
         assert!(matches!(
             migration_failure,
-            DatabaseMigrationFailure::DatabaseFromNewerRelease {
-                found_version: 7,
-                known_version: 2
-            }
+            DatabaseMigrationFailure::DatabaseFromNewerRelease { ref unknown_version }
+                if unknown_version == "20991231235959"
         ));
-        assert_eq!(stored_user_version(&test_connection).await, 7);
+        assert!(!table_exists(&mut test_connection, "activity_entries"));
     }
 
-    #[tokio::test]
-    async fn a_failing_step_rolls_back_and_keeps_the_earlier_version() {
+    #[test]
+    fn a_failing_step_rolls_back_the_whole_upgrade() {
         let temporary_root = tempfile::tempdir().expect("temporary root");
         let database_path = temporary_root.path().join("failing.db");
-        let mut test_connection = open_test_connection(&database_path).await;
-        let migration_failure = apply_pending_migrations(&mut test_connection, FAILING_SECOND_STEP)
-            .await
-            .expect_err("second step fails");
+        let mut test_connection = open_test_connection(&database_path);
+        let migration_failure =
+            apply_pending_migrations(&mut test_connection, FAILING_SECOND_STEP_TEST_MIGRATIONS)
+                .expect_err("second step fails");
         assert!(matches!(
             migration_failure,
-            DatabaseMigrationFailure::MigrationStepFailed {
-                migration_name: "broken_step",
-                ..
-            }
+            DatabaseMigrationFailure::MigrationRunFailed(_)
         ));
         drop(test_connection);
-        let reopened_connection = open_test_connection(&database_path).await;
-        assert_eq!(stored_user_version(&reopened_connection).await, 1);
-        assert!(table_exists(&reopened_connection, "first_step_rows").await);
-        assert!(!table_exists(&reopened_connection, "half_done_rows").await);
+        let mut reopened_connection = open_test_connection(&database_path);
+        assert_eq!(
+            stored_user_version(&mut reopened_connection).expect("version"),
+            0
+        );
+        assert!(!table_exists(&mut reopened_connection, "first_step_rows"));
+        assert!(!table_exists(&mut reopened_connection, "half_done_rows"));
     }
 
-    #[tokio::test]
-    async fn concurrent_opens_apply_each_step_once() {
+    #[test]
+    fn concurrent_opens_apply_each_step_once() {
         let temporary_root = tempfile::tempdir().expect("temporary root");
         let database_path = temporary_root.path().join("concurrent.db");
-        let migration_outcomes = futures::future::join_all((0..4).map(|_opener_index| {
-            let opened_path = database_path.clone();
-            tokio::spawn(async move {
-                let mut opener_connection = open_test_connection(&opened_path).await;
-                apply_pending_migrations(&mut opener_connection, TWO_STEP_MIGRATIONS).await
+        let opener_threads = (0..4)
+            .map(|_opener_index| {
+                let opened_path = database_path.clone();
+                std::thread::spawn(move || {
+                    let mut opener_connection = open_test_connection(&opened_path);
+                    apply_pending_migrations(&mut opener_connection, TWO_STEP_TEST_MIGRATIONS)
+                })
             })
-        }))
-        .await;
-        migration_outcomes.into_iter().for_each(|opener_outcome| {
-            opener_outcome
-                .expect("opener task")
+            .collect::<Vec<_>>();
+        opener_threads.into_iter().for_each(|opener_thread| {
+            opener_thread
+                .join()
+                .expect("opener thread")
                 .expect("concurrent migration");
         });
-        let checked_connection = open_test_connection(&database_path).await;
-        assert_eq!(stored_user_version(&checked_connection).await, 2);
+        let mut checked_connection = open_test_connection(&database_path);
+        assert_eq!(applied_version_texts(&mut checked_connection).len(), 2);
     }
 }

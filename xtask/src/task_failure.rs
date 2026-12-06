@@ -24,6 +24,14 @@ pub enum TaskFailure {
     },
     #[error("an interaction had no effect: {expected_effect}")]
     InteractionHadNoEffect { expected_effect: &'static str },
+    #[error("the fixture database could not be opened: {0}")]
+    FixtureDatabaseUnopened(#[from] diesel::ConnectionError),
+    #[error("migrating the fixture database failed: {migration_failure}")]
+    FixtureMigrationFailed {
+        migration_failure: Box<dyn std::error::Error + Send + Sync>,
+    },
+    #[error("writing the fixture database failed: {0}")]
+    FixtureDatabaseWriteFailed(#[from] diesel::result::Error),
     #[error("file operation failed: {0}")]
     FileOperationFailed(#[from] io::Error),
     #[error("{tool_name} could not be started: {start_failure}")]

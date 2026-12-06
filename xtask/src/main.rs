@@ -1,9 +1,9 @@
 mod cachix_closure_push;
 mod ci_tool_preparation;
 mod codeberg_bot_account;
+#[path = "../../src/host_services/lazaret_database/database_schema.rs"]
+mod database_schema;
 mod dependency_update_pull_request;
-#[path = "../../src/host_services/lazaret_database/embedded_migration_lists.rs"]
-mod embedded_migration_lists;
 mod fixture_clamav_programs;
 mod fixture_systemd_service;
 mod flatpak_bundle;

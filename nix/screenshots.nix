@@ -29,7 +29,6 @@ let
               pkgs.dbus
               pkgs.grim
               pkgs.libwebp
-              pkgs.sqlite
               pkgs.sway
             ]
           } \

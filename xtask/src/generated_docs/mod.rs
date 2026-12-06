@@ -11,7 +11,8 @@ use crate::generated_docs::doc_tables::{
     tunable_settings_list,
 };
 
-const SETTINGS_SCHEMA_PATH: &str = "data/desktop_integration/page.codeberg.wvhulle.Lazaret.gschema.xml";
+const SETTINGS_SCHEMA_PATH: &str =
+    "data/desktop_integration/page.codeberg.wvhulle.Lazaret.gschema.xml";
 const TUNABLE_SETTINGS_PATH: &str = "clamd_configuration/setting_lists/tunable-clamd-settings.txt";
 const USAGE_DOC_PATH: &str = "docs/usage.md";
 const NIXOS_DOC_PATH: &str = "docs/install/nixos.md";
@@ -32,9 +33,15 @@ pub struct GeneratedDocsInputs {
 #[derive(Debug, thiserror::Error)]
 pub enum GeneratedDocsFailure {
     #[error("{doc_path} has no `{marker}` line")]
-    MarkerMissing { doc_path: &'static str, marker: String },
+    MarkerMissing {
+        doc_path: &'static str,
+        marker: String,
+    },
     #[error("{doc_path} has `{marker}` more than once")]
-    MarkerRepeated { doc_path: &'static str, marker: String },
+    MarkerRepeated {
+        doc_path: &'static str,
+        marker: String,
+    },
     #[error("{doc_path} closes the generated section {section_name} before opening it")]
     MarkersOutOfOrder {
         doc_path: &'static str,
@@ -122,8 +129,9 @@ fn generated_sections(
     docs_inputs: &GeneratedDocsInputs,
 ) -> Result<Vec<GeneratedSection>, GeneratedDocsFailure> {
     let repository_root = &docs_inputs.repository_root;
-    let schema_list: SettingsSchemaList =
-        quick_xml::de::from_str(&fs::read_to_string(repository_root.join(SETTINGS_SCHEMA_PATH))?)?;
+    let schema_list: SettingsSchemaList = quick_xml::de::from_str(&fs::read_to_string(
+        repository_root.join(SETTINGS_SCHEMA_PATH),
+    )?)?;
     let tunable_settings = tunable_settings_list(&fs::read_to_string(
         repository_root.join(TUNABLE_SETTINGS_PATH),
     )?);
@@ -143,9 +151,7 @@ fn generated_sections(
         GeneratedSection {
             doc_path: NIXOS_DOC_PATH,
             section_name: "nixos-options",
-            section_markdown: options_table(&documented_options(
-                &docs_inputs.nixos_options_json,
-            )?),
+            section_markdown: options_table(&documented_options(&docs_inputs.nixos_options_json)?),
         },
         GeneratedSection {
             doc_path: NIXOS_DOC_PATH,
@@ -167,7 +173,9 @@ fn generated_sections(
     ])
 }
 
-pub fn update_generated_docs(docs_inputs: &GeneratedDocsInputs) -> Result<(), GeneratedDocsFailure> {
+pub fn update_generated_docs(
+    docs_inputs: &GeneratedDocsInputs,
+) -> Result<(), GeneratedDocsFailure> {
     generated_sections(docs_inputs)?
         .iter()
         .try_for_each(|generated_section| {

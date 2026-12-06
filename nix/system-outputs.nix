@@ -35,6 +35,7 @@ let
       ../clamav_admin_service/system_files
       ../clamd_configuration/setting_lists
       ../migrations
+      ../src/host_services/lazaret_database/test_migrations
       ../deny.toml
       ../docs/usage.md
     ];
@@ -386,6 +387,10 @@ in
       pkgs.gnumake
       pkgs.nixfmt
       pkgs.sqlite
+      (pkgs.diesel-cli.override {
+        postgresqlSupport = false;
+        mysqlSupport = false;
+      })
       pkgs.cargo-deny
       pkgs.cargo-machete
       pkgs.lychee

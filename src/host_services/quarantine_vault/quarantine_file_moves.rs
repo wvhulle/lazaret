@@ -47,7 +47,9 @@ pub enum QuarantineMoveFailure {
     #[error("file operation failed: {0}")]
     FileOperationFailed(#[from] io::Error),
     #[error("quarantine database operation failed: {0}")]
-    DatabaseOperationFailed(#[from] turso::Error),
+    DatabaseOperationFailed(#[from] diesel::result::Error),
+    #[error("the quarantine database could not be opened: {0}")]
+    DatabaseOpeningFailed(#[from] diesel::ConnectionError),
     #[error("a background quarantine step stopped unexpectedly: {0}")]
     BlockingStepInterrupted(#[from] tokio::task::JoinError),
     #[error("the path contains a NUL byte")]
@@ -90,8 +92,6 @@ pub enum QuarantineMoveFailure {
     ProtectedRestoreDestination,
     #[error("quarantine entry {entry_id} was not found")]
     EntryNotFound { entry_id: i64 },
-    #[error("stored path column {column_index} is neither BLOB nor TEXT")]
-    StoredPathUnreadable { column_index: usize },
     #[error("recording the entry failed and the file was restored: {recording_failure}")]
     RecordingFailedFileRestored {
         recording_failure: Box<QuarantineMoveFailure>,

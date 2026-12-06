@@ -1,11 +1,10 @@
 use std::{
-    ops::{Deref, DerefMut},
     path::{Path, PathBuf},
-    time::Duration,
+    sync::{Arc, Mutex, PoisonError},
 };
 
+use diesel::{Connection, ConnectionError, connection::SimpleConnection, sqlite::SqliteConnection};
 use tokio::task::{JoinError, spawn_blocking};
-use turso::{Builder, Connection};
 
 use crate::host_services::{
     desktop::file_process_lock::{ProcessFileLock, wait_for_file_lock},
@@ -19,8 +18,8 @@ use crate::host_services::{
 };
 
 pub const LAZARET_DATABASE_FILE_NAME: &str = "lazaret.db";
-const DATABASE_BUSY_TIMEOUT: Duration = Duration::from_secs(30);
-const CONNECTION_PRAGMAS: &str = "PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;";
+const CONNECTION_PRAGMAS: &str =
+    "PRAGMA busy_timeout = 30000; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;";
 
 pub fn lazaret_database_path(data_directory: &Path) -> PathBuf {
     data_directory.join(LAZARET_DATABASE_FILE_NAME)
@@ -37,23 +36,60 @@ pub fn database_access_lock_path(database_path: &Path) -> PathBuf {
 #[derive(Debug)]
 pub struct DatabasePathNotUtf8;
 
-pub struct LockedDatabaseConnection {
-    database_connection: Connection,
+struct LockedSqliteSession {
+    sqlite_connection: SqliteConnection,
     _access_lock: ProcessFileLock,
 }
 
-impl Deref for LockedDatabaseConnection {
-    type Target = Connection;
+pub struct LockedDatabaseConnection {
+    locked_session: Arc<Mutex<LockedSqliteSession>>,
+}
 
-    fn deref(&self) -> &Connection {
-        &self.database_connection
+impl LockedDatabaseConnection {
+    pub async fn interact<Outcome, StoreFailure>(
+        &self,
+        database_work: impl FnOnce(&mut SqliteConnection) -> Result<Outcome, StoreFailure>
+        + Send
+        + 'static,
+    ) -> Result<Outcome, StoreFailure>
+    where
+        Outcome: Send + 'static,
+        StoreFailure: From<JoinError> + Send + 'static,
+    {
+        let locked_session = Arc::clone(&self.locked_session);
+        spawn_blocking(move || {
+            let mut session_guard = locked_session
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            database_work(&mut session_guard.sqlite_connection)
+        })
+        .await?
     }
 }
 
-impl DerefMut for LockedDatabaseConnection {
-    fn deref_mut(&mut self) -> &mut Connection {
-        &mut self.database_connection
-    }
+fn open_locked_session<StoreFailure>(
+    database_path: &Path,
+) -> Result<LockedSqliteSession, StoreFailure>
+where
+    StoreFailure: From<std::io::Error>
+        + From<QuarantineMoveFailure>
+        + From<ConnectionError>
+        + From<diesel::result::Error>
+        + From<DatabaseMigrationFailure>
+        + From<DatabasePathNotUtf8>,
+{
+    let access_lock = wait_for_file_lock(&database_access_lock_path(database_path))?;
+    pin_database_file(database_path)?;
+    let database_text_path = database_path.to_str().ok_or(DatabasePathNotUtf8)?;
+    let mut sqlite_connection = SqliteConnection::establish(database_text_path)?;
+    sqlite_connection.batch_execute(CONNECTION_PRAGMAS)?;
+    apply_pending_migrations(&mut sqlite_connection, LAZARET_MIGRATIONS)?;
+    sqlite_connection.batch_execute("PRAGMA journal_mode = WAL")?;
+    secure_database_files(database_path);
+    Ok(LockedSqliteSession {
+        sqlite_connection,
+        _access_lock: access_lock,
+    })
 }
 
 pub async fn open_locked_connection<StoreFailure>(
@@ -63,30 +99,17 @@ where
     StoreFailure: From<std::io::Error>
         + From<JoinError>
         + From<QuarantineMoveFailure>
-        + From<turso::Error>
+        + From<ConnectionError>
+        + From<diesel::result::Error>
         + From<DatabaseMigrationFailure>
-        + From<DatabasePathNotUtf8>,
+        + From<DatabasePathNotUtf8>
+        + Send
+        + 'static,
 {
-    let lock_path = database_access_lock_path(database_path);
-    let access_lock = spawn_blocking(move || wait_for_file_lock(&lock_path)).await??;
-    let pinned_path = database_path.to_path_buf();
-    spawn_blocking(move || pin_database_file(&pinned_path)).await??;
-    let database_text_path = database_path.to_str().ok_or(DatabasePathNotUtf8)?;
-    let lazaret_database = Builder::new_local(database_text_path).build().await?;
-    let mut database_connection = lazaret_database.connect()?;
-    database_connection.busy_timeout(DATABASE_BUSY_TIMEOUT)?;
-    database_connection
-        .execute_batch(CONNECTION_PRAGMAS)
-        .await?;
-    apply_pending_migrations(&mut database_connection, LAZARET_MIGRATIONS).await?;
-    database_connection
-        .query("PRAGMA journal_mode=WAL", ())
-        .await?
-        .next()
-        .await?;
-    secure_database_files(database_path);
+    let opened_path = database_path.to_path_buf();
+    let locked_session =
+        spawn_blocking(move || open_locked_session::<StoreFailure>(&opened_path)).await??;
     Ok(LockedDatabaseConnection {
-        database_connection,
-        _access_lock: access_lock,
+        locked_session: Arc::new(Mutex::new(locked_session)),
     })
 }

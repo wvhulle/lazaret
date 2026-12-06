@@ -1,0 +1,195 @@
+--- a/src/host_services/lazaret_database/database_schema.rs
++++ b/src/host_services/lazaret_database/database_schema.rs
+@@ -2,10 +2,10 @@
+ 
+ diesel::table! {
+     activity_entries (entry_id) {
+-        entry_id -> Nullable<BigInt>,
+-        started_at_unix -> Integer,
++        entry_id -> BigInt,
++        started_at_unix -> BigInt,
+         activity_status -> Text,
+-        duration_millis -> Integer,
++        duration_millis -> BigInt,
+         activity_output -> Text,
+     }
+ }
+@@ -14,11 +14,11 @@
+     background_detections (file_path, signature_name) {
+         file_path -> Binary,
+         signature_name -> Text,
+-        detection_id -> Integer,
++        detection_id -> BigInt,
+         detection_sources -> Text,
+-        first_seen_unix -> Integer,
+-        last_seen_unix -> Integer,
+-        sighting_count -> Integer,
++        first_seen_unix -> BigInt,
++        last_seen_unix -> BigInt,
++        sighting_count -> BigInt,
+     }
+ }
+ 
+@@ -33,7 +33,7 @@
+ 
+ diesel::table! {
+     detection_journal_position (position_row) {
+-        position_row -> Nullable<BigInt>,
++        position_row -> BigInt,
+         journal_cursor -> Text,
+     }
+ }
+@@ -43,7 +43,7 @@
+         file_path -> Binary,
+         signature_name -> Text,
+         resolution_kind -> Text,
+-        resolved_at_unix -> Integer,
++        resolved_at_unix -> BigInt,
+     }
+ }
+ 
+@@ -59,62 +59,62 @@
+ 
+ diesel::table! {
+     file_contents (content_sha256) {
+-        content_sha256 -> Nullable<Text>,
+-        byte_size -> Integer,
++        content_sha256 -> Text,
++        byte_size -> BigInt,
+     }
+ }
+ 
+ diesel::table! {
+     ignored_signatures (signature_name) {
+-        signature_name -> Nullable<Text>,
+-        ignored_at_unix -> Integer,
++        signature_name -> Text,
++        ignored_at_unix -> BigInt,
+     }
+ }
+ 
+ diesel::table! {
+     pending_payload_hashes (quarantine_path) {
+-        quarantine_path -> Nullable<Binary>,
++        quarantine_path -> Binary,
+         content_sha256 -> Text,
+     }
+ }
+ 
+ diesel::table! {
+     pending_signatures (quarantine_path) {
+-        quarantine_path -> Nullable<Binary>,
++        quarantine_path -> Binary,
+         signature_name -> Text,
+     }
+ }
+ 
+ diesel::table! {
+     quarantine (entry_id) {
+-        entry_id -> Nullable<BigInt>,
++        entry_id -> BigInt,
+         original_path -> Binary,
+         quarantine_path -> Binary,
+         content_sha256 -> Text,
+         detection_date -> Text,
+-        original_permissions -> Integer,
++        original_permissions -> BigInt,
+     }
+ }
+ 
+ diesel::table! {
+     quarantine_pending (quarantine_path) {
+-        quarantine_path -> Nullable<Binary>,
++        quarantine_path -> Binary,
+         original_path -> Binary,
+-        byte_size -> Integer,
+-        original_permissions -> Integer,
++        byte_size -> BigInt,
++        original_permissions -> BigInt,
+     }
+ }
+ 
+ diesel::table! {
+     quarantine_signatures (entry_id) {
+-        entry_id -> Nullable<BigInt>,
++        entry_id -> BigInt,
+         signature_name -> Text,
+     }
+ }
+ 
+ diesel::table! {
+     scan_activities (entry_id) {
+-        entry_id -> Nullable<BigInt>,
++        entry_id -> BigInt,
+         activity_status -> Text,
+         scan_origin -> Text,
+     }
+@@ -123,24 +123,24 @@
+ diesel::table! {
+     scan_activity_targets (entry_id, target_position) {
+         entry_id -> BigInt,
+-        target_position -> Integer,
++        target_position -> BigInt,
+         target_path -> Text,
+     }
+ }
+ 
+ diesel::table! {
+     scan_inspections (entry_id) {
+-        entry_id -> Nullable<BigInt>,
++        entry_id -> BigInt,
+         activity_status -> Text,
+-        inspected_file_count -> Integer,
++        inspected_file_count -> BigInt,
+     }
+ }
+ 
+ diesel::table! {
+     scan_threat_counts (entry_id) {
+-        entry_id -> Nullable<BigInt>,
++        entry_id -> BigInt,
+         activity_status -> Text,
+-        threat_count -> Integer,
++        threat_count -> BigInt,
+     }
+ }
+ 
+@@ -149,7 +149,7 @@
+         content_sha256 -> Text,
+         submission_service -> Text,
+         submission_kind -> Text,
+-        settled_database_version -> Integer,
++        settled_database_version -> BigInt,
+     }
+ }
+ 
+@@ -159,15 +159,15 @@
+         submission_service -> Text,
+         submission_kind -> Text,
+         file_name -> Text,
+-        submitted_at_unix -> Integer,
++        submitted_at_unix -> BigInt,
+         submission_status -> Text,
+     }
+ }
+ 
+ diesel::table! {
+     trusted_contents (content_sha256) {
+-        content_sha256 -> Nullable<Text>,
+-        trusted_at_unix -> Integer,
++        content_sha256 -> Text,
++        trusted_at_unix -> BigInt,
+     }
+ }
+ 
+@@ -197,8 +197,8 @@
+         submission_service -> Text,
+         submission_kind -> Text,
+         submission_status -> Text,
+-        malicious_count -> Integer,
+-        engine_count -> Integer,
++        malicious_count -> BigInt,
++        engine_count -> BigInt,
+     }
+ }
+ 

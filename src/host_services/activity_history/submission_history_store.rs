@@ -1,23 +1,17 @@
+use diesel::{prelude::*, sqlite::Sqlite};
 use jiff::Timestamp;
-use turso::{Connection, Row, Value};
 
 use crate::host_services::{
-    activity_history::activity_history_database::{ActivityHistory, ActivityHistoryFailure},
+    activity_history::activity_history_database::{
+        ActivityHistory, ActivityHistoryFailure, storable_count,
+    },
     clamav_scanner::scanner_output_parser::sanitize_scanner_line,
+    lazaret_database::database_schema::{
+        clamav_review_settlements, false_positive_signatures, settled_database_versions,
+        submissions, upload_refusals, virustotal_analyses, virustotal_verdicts,
+    },
 };
 
-const SUBMISSION_COLUMNS: &str = "content_sha256, submission_service, submission_kind, file_name, \
-                                  submitted_at_unix, submission_status";
-const SUBMISSION_KEY_FILTER: &str =
-    "content_sha256 = ?1 AND submission_service = ?2 AND submission_kind = ?3";
-const DETAIL_TABLES: [&str; 6] = [
-    "settled_database_versions",
-    "false_positive_signatures",
-    "clamav_review_settlements",
-    "virustotal_analyses",
-    "virustotal_verdicts",
-    "upload_refusals",
-];
 const MALWARE_BAZAAR_SAMPLE_URL: &str = "https://bazaar.abuse.ch/sample";
 const VIRUSTOTAL_FILE_URL: &str = "https://www.virustotal.com/gui/file";
 
@@ -124,15 +118,12 @@ pub enum SignatureDatabaseVersion {
 }
 
 impl SignatureDatabaseVersion {
-    fn from_column_value(column_value: Value) -> Result<Self, ActivityHistoryFailure> {
-        match column_value {
-            Value::Null => Ok(Self::VersionUnreadable),
-            Value::Integer(stored_version) => u64::try_from(stored_version)
+    fn from_stored_version(stored_version: Option<i64>) -> Result<Self, ActivityHistoryFailure> {
+        match stored_version {
+            None => Ok(Self::VersionUnreadable),
+            Some(stored_number) => u64::try_from(stored_number)
                 .map(|version_number| Self::DailyVersion { version_number })
                 .map_err(|_negative_version| ActivityHistoryFailure::StoredSubmissionUnreadable),
-            Value::Text(_) | Value::Real(_) | Value::Blob(_) => {
-                Err(ActivityHistoryFailure::StoredSubmissionUnreadable)
-            }
         }
     }
 }
@@ -421,26 +412,98 @@ pub enum EarlierSubmission {
     SubmittedBefore(SubmissionRecord),
 }
 
-fn key_values(content_sha256: &str, submission_target: SubmissionTarget) -> Vec<Value> {
-    vec![
-        Value::Text(content_sha256.to_ascii_lowercase()),
-        Value::Text(
-            submission_target
-                .submission_service()
-                .stored_service_text()
-                .to_owned(),
-        ),
-        Value::Text(
-            submission_target
-                .submission_kind()
-                .stored_kind_text()
-                .to_owned(),
-        ),
-    ]
+#[derive(Queryable, Selectable, Insertable)]
+#[diesel(table_name = submissions, check_for_backend(Sqlite))]
+struct SubmissionColumns {
+    content_sha256: String,
+    submission_service: String,
+    submission_kind: String,
+    file_name: String,
+    submitted_at_unix: i64,
+    submission_status: String,
 }
 
-fn stored_count(count_value: u64) -> Value {
-    Value::Integer(i64::try_from(count_value).unwrap_or(i64::MAX))
+#[derive(Insertable)]
+#[diesel(table_name = false_positive_signatures)]
+struct FalsePositiveSignatureColumns<'key> {
+    content_sha256: &'key str,
+    submission_service: &'static str,
+    submission_kind: &'static str,
+    submission_status: &'static str,
+    reported_signature: String,
+}
+
+#[derive(Insertable)]
+#[diesel(table_name = clamav_review_settlements)]
+struct ReviewSettlementColumns<'key> {
+    content_sha256: &'key str,
+    submission_service: &'static str,
+    submission_kind: &'static str,
+    submission_status: &'static str,
+}
+
+#[derive(Insertable)]
+#[diesel(table_name = settled_database_versions)]
+struct SettledVersionColumns<'key> {
+    content_sha256: &'key str,
+    submission_service: &'static str,
+    submission_kind: &'static str,
+    settled_database_version: i64,
+}
+
+#[derive(Insertable)]
+#[diesel(table_name = virustotal_analyses)]
+struct VirusTotalAnalysisColumns<'key> {
+    content_sha256: &'key str,
+    submission_service: &'static str,
+    submission_kind: &'static str,
+    submission_status: &'static str,
+    analysis_id: String,
+}
+
+#[derive(Insertable)]
+#[diesel(table_name = virustotal_verdicts)]
+struct VirusTotalVerdictColumns<'key> {
+    content_sha256: &'key str,
+    submission_service: &'static str,
+    submission_kind: &'static str,
+    submission_status: &'static str,
+    malicious_count: i64,
+    engine_count: i64,
+}
+
+#[derive(Insertable)]
+#[diesel(table_name = upload_refusals)]
+struct UploadRefusalColumns<'key> {
+    content_sha256: &'key str,
+    submission_service: &'static str,
+    submission_kind: &'static str,
+    submission_status: &'static str,
+    refusal_reason: String,
+}
+
+struct SubmissionKey {
+    content_sha256: String,
+    submission_service: &'static str,
+    submission_kind: &'static str,
+}
+
+impl SubmissionKey {
+    fn for_target(content_sha256: &str, submission_target: SubmissionTarget) -> Self {
+        Self {
+            content_sha256: content_sha256.to_ascii_lowercase(),
+            submission_service: submission_target.submission_service().stored_service_text(),
+            submission_kind: submission_target.submission_kind().stored_kind_text(),
+        }
+    }
+
+    fn primary_key(&self) -> (&str, &'static str, &'static str) {
+        (
+            self.content_sha256.as_str(),
+            self.submission_service,
+            self.submission_kind,
+        )
+    }
 }
 
 fn count_from_stored(stored_count: i64) -> Result<u64, ActivityHistoryFailure> {
@@ -448,89 +511,116 @@ fn count_from_stored(stored_count: i64) -> Result<u64, ActivityHistoryFailure> {
         .map_err(|_negative_count| ActivityHistoryFailure::StoredSubmissionUnreadable)
 }
 
-async fn first_detail_row(
-    database_connection: &Connection,
-    detail_query: &str,
-    content_sha256: &str,
-    submission_target: SubmissionTarget,
-) -> Result<Row, ActivityHistoryFailure> {
-    database_connection
-        .query(detail_query, key_values(content_sha256, submission_target))
-        .await?
-        .next()
-        .await?
-        .ok_or(ActivityHistoryFailure::StoredSubmissionUnreadable)
+fn required_detail<DetailValue>(
+    stored_detail: Option<DetailValue>,
+) -> Result<DetailValue, ActivityHistoryFailure> {
+    stored_detail.ok_or(ActivityHistoryFailure::StoredSubmissionUnreadable)
 }
 
-async fn stored_text_detail(
-    database_connection: &Connection,
-    detail_table: &str,
-    detail_column: &str,
-    content_sha256: &str,
-    submission_target: SubmissionTarget,
+fn stored_reported_signature(
+    sqlite_connection: &mut SqliteConnection,
+    submission_key: &SubmissionKey,
 ) -> Result<String, ActivityHistoryFailure> {
-    Ok(first_detail_row(
-        database_connection,
-        &format!("SELECT {detail_column} FROM {detail_table} WHERE {SUBMISSION_KEY_FILTER}"),
-        content_sha256,
-        submission_target,
+    required_detail(
+        false_positive_signatures::table
+            .find(submission_key.primary_key())
+            .select(false_positive_signatures::reported_signature)
+            .first(sqlite_connection)
+            .optional()?,
     )
-    .await?
-    .get(0)?)
 }
 
-async fn stored_settlement_version(
-    database_connection: &Connection,
-    content_sha256: &str,
-    submission_target: SubmissionTarget,
+fn stored_analysis_id(
+    sqlite_connection: &mut SqliteConnection,
+    submission_key: &SubmissionKey,
+) -> Result<String, ActivityHistoryFailure> {
+    required_detail(
+        virustotal_analyses::table
+            .find(submission_key.primary_key())
+            .select(virustotal_analyses::analysis_id)
+            .first(sqlite_connection)
+            .optional()?,
+    )
+}
+
+fn stored_refusal_reason(
+    sqlite_connection: &mut SqliteConnection,
+    submission_key: &SubmissionKey,
+) -> Result<String, ActivityHistoryFailure> {
+    required_detail(
+        upload_refusals::table
+            .find(submission_key.primary_key())
+            .select(upload_refusals::refusal_reason)
+            .first(sqlite_connection)
+            .optional()?,
+    )
+}
+
+fn stored_verdict_counts(
+    sqlite_connection: &mut SqliteConnection,
+    submission_key: &SubmissionKey,
+) -> Result<(u64, u64), ActivityHistoryFailure> {
+    let (malicious_count, engine_count) = required_detail(
+        virustotal_verdicts::table
+            .find(submission_key.primary_key())
+            .select((
+                virustotal_verdicts::malicious_count,
+                virustotal_verdicts::engine_count,
+            ))
+            .first::<(i64, i64)>(sqlite_connection)
+            .optional()?,
+    )?;
+    Ok((
+        count_from_stored(malicious_count)?,
+        count_from_stored(engine_count)?,
+    ))
+}
+
+fn stored_settlement_version(
+    sqlite_connection: &mut SqliteConnection,
+    submission_key: &SubmissionKey,
 ) -> Result<SignatureDatabaseVersion, ActivityHistoryFailure> {
-    SignatureDatabaseVersion::from_column_value(
-        first_detail_row(
-            database_connection,
-            "SELECT settled_database_versions.settled_database_version FROM \
-             clamav_review_settlements LEFT JOIN settled_database_versions ON \
-             settled_database_versions.content_sha256 = clamav_review_settlements.content_sha256 \
-             AND settled_database_versions.submission_service = \
-             clamav_review_settlements.submission_service AND \
-             settled_database_versions.submission_kind = \
-             clamav_review_settlements.submission_kind WHERE \
-             clamav_review_settlements.content_sha256 = ?1 AND \
-             clamav_review_settlements.submission_service = ?2 AND \
-             clamav_review_settlements.submission_kind = ?3",
-            content_sha256,
-            submission_target,
-        )
-        .await?
-        .get_value(0)?,
-    )
+    SignatureDatabaseVersion::from_stored_version(required_detail(
+        clamav_review_settlements::table
+            .left_join(
+                settled_database_versions::table.on(settled_database_versions::content_sha256
+                    .eq(clamav_review_settlements::content_sha256)
+                    .and(
+                        settled_database_versions::submission_service
+                            .eq(clamav_review_settlements::submission_service),
+                    )
+                    .and(
+                        settled_database_versions::submission_kind
+                            .eq(clamav_review_settlements::submission_kind),
+                    )),
+            )
+            .filter(clamav_review_settlements::content_sha256.eq(&submission_key.content_sha256))
+            .filter(
+                clamav_review_settlements::submission_service.eq(submission_key.submission_service),
+            )
+            .filter(clamav_review_settlements::submission_kind.eq(submission_key.submission_kind))
+            .select(settled_database_versions::settled_database_version.nullable())
+            .first::<Option<i64>>(sqlite_connection)
+            .optional()?,
+    )?)
 }
 
-async fn stored_submission_state(
-    database_connection: &Connection,
-    content_sha256: &str,
+fn stored_submission_state(
+    sqlite_connection: &mut SqliteConnection,
+    submission_key: &SubmissionKey,
     submission_target: SubmissionTarget,
     stored_status: &str,
 ) -> Result<SubmissionState, ActivityHistoryFailure> {
-    let unreadable_failure = ActivityHistoryFailure::StoredSubmissionUnreadable;
-    let text_detail = |detail_table: &'static str, detail_column: &'static str| {
-        stored_text_detail(
-            database_connection,
-            detail_table,
-            detail_column,
-            content_sha256,
-            submission_target,
-        )
-    };
-    let settlement_version =
-        || stored_settlement_version(database_connection, content_sha256, submission_target);
     Ok(match (submission_target, stored_status) {
         (SubmissionTarget::ClamavFalsePositive, "awaiting_review" | "fixed_in_database") => {
             SubmissionState::ClamavFalsePositive {
-                reported_signature: text_detail("false_positive_signatures", "reported_signature")
-                    .await?,
+                reported_signature: stored_reported_signature(sqlite_connection, submission_key)?,
                 review_status: match stored_status {
                     "fixed_in_database" => FalsePositiveReview::FixedInDatabase {
-                        database_version: settlement_version().await?,
+                        database_version: stored_settlement_version(
+                            sqlite_connection,
+                            submission_key,
+                        )?,
                     },
                     _awaiting_review => FalsePositiveReview::AwaitingClamavReview,
                 },
@@ -544,7 +634,7 @@ async fn stored_submission_state(
         (SubmissionTarget::ClamavMissedMalware, "now_detected") => {
             SubmissionState::ClamavMissedMalware {
                 review_status: MissedMalwareReview::NowDetected {
-                    database_version: settlement_version().await?,
+                    database_version: stored_settlement_version(sqlite_connection, submission_key)?,
                 },
             }
         }
@@ -559,39 +649,31 @@ async fn stored_submission_state(
         (SubmissionTarget::MalwareBazaarSample, "refused") => {
             SubmissionState::MalwareBazaarSample {
                 bazaar_status: BazaarSampleStatus::SubmissionRefused {
-                    refusal_reason: text_detail("upload_refusals", "refusal_reason").await?,
+                    refusal_reason: stored_refusal_reason(sqlite_connection, submission_key)?,
                 },
             }
         }
         (SubmissionTarget::VirusTotalSample, "analysis_queued") => {
             SubmissionState::VirusTotalSample {
                 virustotal_status: VirusTotalSampleStatus::VirusTotalAnalysisQueued {
-                    analysis_id: text_detail("virustotal_analyses", "analysis_id").await?,
+                    analysis_id: stored_analysis_id(sqlite_connection, submission_key)?,
                 },
             }
         }
         (SubmissionTarget::VirusTotalSample, "analysed") => {
-            let verdict_row = first_detail_row(
-                database_connection,
-                &format!(
-                    "SELECT malicious_count, engine_count FROM virustotal_verdicts WHERE \
-                     {SUBMISSION_KEY_FILTER}"
-                ),
-                content_sha256,
-                submission_target,
-            )
-            .await?;
+            let (malicious_count, engine_count) =
+                stored_verdict_counts(sqlite_connection, submission_key)?;
             SubmissionState::VirusTotalSample {
                 virustotal_status: VirusTotalSampleStatus::VirusTotalAnalysed {
-                    analysis_id: text_detail("virustotal_analyses", "analysis_id").await?,
-                    malicious_count: count_from_stored(verdict_row.get(0)?)?,
-                    engine_count: count_from_stored(verdict_row.get(1)?)?,
+                    analysis_id: stored_analysis_id(sqlite_connection, submission_key)?,
+                    malicious_count,
+                    engine_count,
                 },
             }
         }
         (SubmissionTarget::VirusTotalSample, "refused") => SubmissionState::VirusTotalSample {
             virustotal_status: VirusTotalSampleStatus::SubmissionRefused {
-                refusal_reason: text_detail("upload_refusals", "refusal_reason").await?,
+                refusal_reason: stored_refusal_reason(sqlite_connection, submission_key)?,
             },
         },
         (
@@ -600,181 +682,153 @@ async fn stored_submission_state(
             | SubmissionTarget::MalwareBazaarSample
             | SubmissionTarget::VirusTotalSample,
             _unknown_status,
-        ) => return Err(unreadable_failure),
+        ) => return Err(ActivityHistoryFailure::StoredSubmissionUnreadable),
     })
 }
 
-async fn submission_from_row(
-    database_connection: &Connection,
-    submission_row: &Row,
+fn submission_from_columns(
+    sqlite_connection: &mut SqliteConnection,
+    submission_columns: SubmissionColumns,
 ) -> Result<SubmissionRecord, ActivityHistoryFailure> {
-    let content_sha256: String = submission_row.get(0)?;
-    let stored_service: String = submission_row.get(1)?;
-    let stored_kind: String = submission_row.get(2)?;
-    let stored_status: String = submission_row.get(5)?;
-    let submission_target = SubmissionTarget::from_stored_columns(&stored_service, &stored_kind)?;
+    let submission_target = SubmissionTarget::from_stored_columns(
+        &submission_columns.submission_service,
+        &submission_columns.submission_kind,
+    )?;
+    let submission_key =
+        SubmissionKey::for_target(&submission_columns.content_sha256, submission_target);
     Ok(SubmissionRecord {
         submission_state: stored_submission_state(
-            database_connection,
-            &content_sha256,
+            sqlite_connection,
+            &submission_key,
             submission_target,
-            &stored_status,
-        )
-        .await?,
+            &submission_columns.submission_status,
+        )?,
         submitted_file: SubmittedFile {
-            content_sha256,
-            file_name: submission_row.get(3)?,
+            content_sha256: submission_columns.content_sha256,
+            file_name: submission_columns.file_name,
         },
-        submitted_at: Timestamp::from_second(submission_row.get(4)?)?,
+        submitted_at: Timestamp::from_second(submission_columns.submitted_at_unix)?,
     })
 }
 
-async fn submissions_from_query(
-    database_connection: &Connection,
-    submission_query: &str,
-    query_values: Vec<Value>,
-) -> Result<Vec<SubmissionRecord>, ActivityHistoryFailure> {
-    let mut submission_rows = database_connection
-        .query(submission_query, query_values)
-        .await?;
-    let mut stored_rows = Vec::new();
-    while let Some(submission_row) = submission_rows.next().await? {
-        stored_rows.push(submission_row);
-    }
-    drop(submission_rows);
-    let mut read_submissions = Vec::new();
-    for stored_row in &stored_rows {
-        read_submissions.push(submission_from_row(database_connection, stored_row).await?);
-    }
-    Ok(read_submissions)
-}
-
-async fn submission_with_key(
-    database_connection: &Connection,
-    content_sha256: &str,
-    submission_target: SubmissionTarget,
+fn submission_with_key(
+    sqlite_connection: &mut SqliteConnection,
+    submission_key: &SubmissionKey,
 ) -> Result<EarlierSubmission, ActivityHistoryFailure> {
-    Ok(submissions_from_query(
-        database_connection,
-        &format!("SELECT {SUBMISSION_COLUMNS} FROM submissions WHERE {SUBMISSION_KEY_FILTER}"),
-        key_values(content_sha256, submission_target),
-    )
-    .await?
-    .pop()
-    .map_or(
-        EarlierSubmission::NotSubmittedBefore,
-        EarlierSubmission::SubmittedBefore,
-    ))
+    let stored_columns = submissions::table
+        .find(submission_key.primary_key())
+        .select(SubmissionColumns::as_select())
+        .first(sqlite_connection)
+        .optional()?;
+    Ok(match stored_columns {
+        Some(submission_columns) => EarlierSubmission::SubmittedBefore(submission_from_columns(
+            sqlite_connection,
+            submission_columns,
+        )?),
+        None => EarlierSubmission::NotSubmittedBefore,
+    })
 }
 
-async fn delete_status_details(
-    database_connection: &Connection,
-    content_sha256: &str,
-    submission_target: SubmissionTarget,
+fn delete_status_details(
+    sqlite_connection: &mut SqliteConnection,
+    submission_key: &SubmissionKey,
 ) -> Result<(), ActivityHistoryFailure> {
-    for detail_table in DETAIL_TABLES {
-        database_connection
-            .execute(
-                &format!("DELETE FROM {detail_table} WHERE {SUBMISSION_KEY_FILTER}"),
-                key_values(content_sha256, submission_target),
-            )
-            .await?;
-    }
+    let primary_key = submission_key.primary_key();
+    diesel::delete(settled_database_versions::table.find(primary_key))
+        .execute(sqlite_connection)?;
+    diesel::delete(false_positive_signatures::table.find(primary_key))
+        .execute(sqlite_connection)?;
+    diesel::delete(clamav_review_settlements::table.find(primary_key))
+        .execute(sqlite_connection)?;
+    diesel::delete(virustotal_analyses::table.find(primary_key)).execute(sqlite_connection)?;
+    diesel::delete(virustotal_verdicts::table.find(primary_key)).execute(sqlite_connection)?;
+    diesel::delete(upload_refusals::table.find(primary_key)).execute(sqlite_connection)?;
     Ok(())
 }
 
-async fn insert_status_details(
-    database_connection: &Connection,
-    content_sha256: &str,
+fn insert_status_details(
+    sqlite_connection: &mut SqliteConnection,
+    submission_key: &SubmissionKey,
     submission_state: &SubmissionState,
 ) -> Result<(), ActivityHistoryFailure> {
-    let submission_target = submission_state.submission_target();
-    let status_key_values = || {
-        key_values(content_sha256, submission_target)
-            .into_iter()
-            .chain([Value::Text(
-                submission_state.stored_status_name().to_owned(),
-            )])
-    };
+    let content_sha256 = submission_key.content_sha256.as_str();
+    let submission_service = submission_key.submission_service;
+    let submission_kind = submission_key.submission_kind;
+    let submission_status = submission_state.stored_status_name();
     for status_detail in submission_state.status_details() {
-        let (detail_insert, detail_values) = match status_detail {
-            StatusDetail::ReportedSignature { reported_signature } => (
-                "INSERT INTO false_positive_signatures (content_sha256, submission_service, \
-                 submission_kind, submission_status, reported_signature) VALUES (?1, ?2, ?3, ?4, \
-                 ?5)",
-                vec![Value::Text(sanitize_scanner_line(reported_signature))],
-            ),
-            StatusDetail::ReviewSettlement { database_version } => {
-                database_connection
-                    .execute(
-                        "INSERT INTO clamav_review_settlements (content_sha256, \
-                         submission_service, submission_kind, submission_status) VALUES (?1, ?2, \
-                         ?3, ?4)",
-                        status_key_values().collect::<Vec<_>>(),
-                    )
-                    .await?;
-                let SignatureDatabaseVersion::DailyVersion { version_number } = database_version
-                else {
-                    continue;
-                };
-                database_connection
-                    .execute(
-                        "INSERT INTO settled_database_versions (content_sha256, \
-                         submission_service, submission_kind, settled_database_version) VALUES \
-                         (?1, ?2, ?3, ?4)",
-                        key_values(content_sha256, submission_target)
-                            .into_iter()
-                            .chain([stored_count(version_number)])
-                            .collect::<Vec<_>>(),
-                    )
-                    .await?;
-                continue;
+        match status_detail {
+            StatusDetail::ReportedSignature { reported_signature } => {
+                diesel::insert_into(false_positive_signatures::table)
+                    .values(&FalsePositiveSignatureColumns {
+                        content_sha256,
+                        submission_service,
+                        submission_kind,
+                        submission_status,
+                        reported_signature: sanitize_scanner_line(reported_signature),
+                    })
+                    .execute(sqlite_connection)?;
             }
-            StatusDetail::VirusTotalAnalysis { analysis_id } => (
-                "INSERT INTO virustotal_analyses (content_sha256, submission_service, \
-                 submission_kind, submission_status, analysis_id) VALUES (?1, ?2, ?3, ?4, ?5)",
-                vec![Value::Text(sanitize_scanner_line(analysis_id))],
-            ),
+            StatusDetail::ReviewSettlement { database_version } => {
+                diesel::insert_into(clamav_review_settlements::table)
+                    .values(&ReviewSettlementColumns {
+                        content_sha256,
+                        submission_service,
+                        submission_kind,
+                        submission_status,
+                    })
+                    .execute(sqlite_connection)?;
+                if let SignatureDatabaseVersion::DailyVersion { version_number } = database_version
+                {
+                    diesel::insert_into(settled_database_versions::table)
+                        .values(&SettledVersionColumns {
+                            content_sha256,
+                            submission_service,
+                            submission_kind,
+                            settled_database_version: storable_count(version_number),
+                        })
+                        .execute(sqlite_connection)?;
+                }
+            }
+            StatusDetail::VirusTotalAnalysis { analysis_id } => {
+                diesel::insert_into(virustotal_analyses::table)
+                    .values(&VirusTotalAnalysisColumns {
+                        content_sha256,
+                        submission_service,
+                        submission_kind,
+                        submission_status,
+                        analysis_id: sanitize_scanner_line(analysis_id),
+                    })
+                    .execute(sqlite_connection)?;
+            }
             StatusDetail::VirusTotalVerdict {
                 malicious_count,
                 engine_count,
-            } => (
-                "INSERT INTO virustotal_verdicts (content_sha256, submission_service, \
-                 submission_kind, submission_status, malicious_count, engine_count) VALUES (?1, \
-                 ?2, ?3, ?4, ?5, ?6)",
-                vec![stored_count(malicious_count), stored_count(engine_count)],
-            ),
-            StatusDetail::UploadRefusal { refusal_reason } => (
-                "INSERT INTO upload_refusals (content_sha256, submission_service, \
-                 submission_kind, submission_status, refusal_reason) VALUES (?1, ?2, ?3, ?4, ?5)",
-                vec![Value::Text(sanitize_scanner_line(refusal_reason))],
-            ),
-        };
-        database_connection
-            .execute(
-                detail_insert,
-                status_key_values().chain(detail_values).collect::<Vec<_>>(),
-            )
-            .await?;
+            } => {
+                diesel::insert_into(virustotal_verdicts::table)
+                    .values(&VirusTotalVerdictColumns {
+                        content_sha256,
+                        submission_service,
+                        submission_kind,
+                        submission_status,
+                        malicious_count: storable_count(malicious_count),
+                        engine_count: storable_count(engine_count),
+                    })
+                    .execute(sqlite_connection)?;
+            }
+            StatusDetail::UploadRefusal { refusal_reason } => {
+                diesel::insert_into(upload_refusals::table)
+                    .values(&UploadRefusalColumns {
+                        content_sha256,
+                        submission_service,
+                        submission_kind,
+                        submission_status,
+                        refusal_reason: sanitize_scanner_line(refusal_reason),
+                    })
+                    .execute(sqlite_connection)?;
+            }
+        }
     }
     Ok(())
-}
-
-async fn in_transaction(
-    database_connection: &Connection,
-    transaction_writes: impl Future<Output = Result<(), ActivityHistoryFailure>>,
-) -> Result<(), ActivityHistoryFailure> {
-    database_connection.execute("BEGIN IMMEDIATE", ()).await?;
-    match transaction_writes.await {
-        Ok(()) => {
-            database_connection.execute("COMMIT", ()).await?;
-            Ok(())
-        }
-        Err(write_failure) => {
-            let _rollback_outcome = database_connection.execute("ROLLBACK", ()).await;
-            Err(write_failure)
-        }
-    }
 }
 
 impl ActivityHistory {
@@ -783,99 +837,101 @@ impl ActivityHistory {
         content_sha256: &str,
         submission_target: SubmissionTarget,
     ) -> Result<EarlierSubmission, ActivityHistoryFailure> {
-        let database_connection = self.open_connection().await?;
-        Ok(
-            match submission_with_key(&database_connection, content_sha256, submission_target)
-                .await?
+        let submission_key = SubmissionKey::for_target(content_sha256, submission_target);
+        let earlier_submission = self
+            .open_connection()
+            .await?
+            .interact(move |sqlite_connection| {
+                submission_with_key(sqlite_connection, &submission_key)
+            })
+            .await?;
+        Ok(match earlier_submission {
+            EarlierSubmission::SubmittedBefore(earlier_submission)
+                if earlier_submission.submission_state.submission_progress()
+                    != SubmissionProgress::RefusedByService =>
             {
                 EarlierSubmission::SubmittedBefore(earlier_submission)
-                    if earlier_submission.submission_state.submission_progress()
-                        != SubmissionProgress::RefusedByService =>
-                {
-                    EarlierSubmission::SubmittedBefore(earlier_submission)
-                }
-                EarlierSubmission::SubmittedBefore(_) | EarlierSubmission::NotSubmittedBefore => {
-                    EarlierSubmission::NotSubmittedBefore
-                }
-            },
-        )
+            }
+            EarlierSubmission::SubmittedBefore(_) | EarlierSubmission::NotSubmittedBefore => {
+                EarlierSubmission::NotSubmittedBefore
+            }
+        })
     }
 
     pub async fn record_submission(
         &self,
         new_submission: NewSubmission,
     ) -> Result<SubmissionRecording, ActivityHistoryFailure> {
-        let submission_target = new_submission.submission_state.submission_target();
-        let content_sha256 = new_submission
-            .submitted_file
-            .content_sha256
-            .to_ascii_lowercase();
-        let database_connection = self.open_connection().await?;
-        if let EarlierSubmission::SubmittedBefore(earlier_submission) =
-            submission_with_key(&database_connection, &content_sha256, submission_target).await?
-            && earlier_submission.submission_state.submission_progress()
-                != SubmissionProgress::RefusedByService
-        {
-            return Ok(SubmissionRecording::AlreadySubmitted(earlier_submission));
-        }
-        in_transaction(&database_connection, async {
-            database_connection
-                .execute(
-                    &format!("DELETE FROM submissions WHERE {SUBMISSION_KEY_FILTER}"),
-                    key_values(&content_sha256, submission_target),
-                )
-                .await?;
-            database_connection
-                .execute(
-                    "INSERT INTO submissions (content_sha256, submission_service, \
-                     submission_kind, file_name, submitted_at_unix, submission_status) VALUES \
-                     (?1, ?2, ?3, ?4, ?5, ?6)",
-                    key_values(&content_sha256, submission_target)
-                        .into_iter()
-                        .chain([
-                            Value::Text(sanitize_scanner_line(
+        let submission_key = SubmissionKey::for_target(
+            &new_submission.submitted_file.content_sha256,
+            new_submission.submission_state.submission_target(),
+        );
+        self.open_connection()
+            .await?
+            .interact(move |sqlite_connection| {
+                if let EarlierSubmission::SubmittedBefore(earlier_submission) =
+                    submission_with_key(sqlite_connection, &submission_key)?
+                    && earlier_submission.submission_state.submission_progress()
+                        != SubmissionProgress::RefusedByService
+                {
+                    return Ok(SubmissionRecording::AlreadySubmitted(earlier_submission));
+                }
+                sqlite_connection.immediate_transaction(|transaction_connection| {
+                    diesel::delete(submissions::table.find(submission_key.primary_key()))
+                        .execute(transaction_connection)?;
+                    diesel::insert_into(submissions::table)
+                        .values(&SubmissionColumns {
+                            content_sha256: submission_key.content_sha256.clone(),
+                            submission_service: submission_key.submission_service.to_owned(),
+                            submission_kind: submission_key.submission_kind.to_owned(),
+                            file_name: sanitize_scanner_line(
                                 &new_submission.submitted_file.file_name,
-                            )),
-                            Value::Integer(new_submission.submitted_at.as_second()),
-                            Value::Text(
-                                new_submission
-                                    .submission_state
-                                    .stored_status_name()
-                                    .to_owned(),
                             ),
-                        ])
-                        .collect::<Vec<_>>(),
-                )
-                .await?;
-            insert_status_details(
-                &database_connection,
-                &content_sha256,
-                &new_submission.submission_state,
-            )
+                            submitted_at_unix: new_submission.submitted_at.as_second(),
+                            submission_status: new_submission
+                                .submission_state
+                                .stored_status_name()
+                                .to_owned(),
+                        })
+                        .execute(transaction_connection)?;
+                    insert_status_details(
+                        transaction_connection,
+                        &submission_key,
+                        &new_submission.submission_state,
+                    )
+                })?;
+                match submission_with_key(sqlite_connection, &submission_key)? {
+                    EarlierSubmission::SubmittedBefore(recorded_submission) => {
+                        Ok(SubmissionRecording::SubmissionRecorded(recorded_submission))
+                    }
+                    EarlierSubmission::NotSubmittedBefore => {
+                        Err(ActivityHistoryFailure::StoredSubmissionUnreadable)
+                    }
+                }
+            })
             .await
-        })
-        .await?;
-        match submission_with_key(&database_connection, &content_sha256, submission_target).await? {
-            EarlierSubmission::SubmittedBefore(recorded_submission) => {
-                Ok(SubmissionRecording::SubmissionRecorded(recorded_submission))
-            }
-            EarlierSubmission::NotSubmittedBefore => {
-                Err(ActivityHistoryFailure::StoredSubmissionUnreadable)
-            }
-        }
     }
 
     pub async fn list_submissions(&self) -> Result<Vec<SubmissionRecord>, ActivityHistoryFailure> {
-        let database_connection = self.open_connection().await?;
-        submissions_from_query(
-            &database_connection,
-            &format!(
-                "SELECT {SUBMISSION_COLUMNS} FROM submissions ORDER BY submitted_at_unix DESC, \
-                 content_sha256, submission_service, submission_kind"
-            ),
-            Vec::new(),
-        )
-        .await
+        self.open_connection()
+            .await?
+            .interact(|sqlite_connection| {
+                submissions::table
+                    .order((
+                        submissions::submitted_at_unix.desc(),
+                        submissions::content_sha256,
+                        submissions::submission_service,
+                        submissions::submission_kind,
+                    ))
+                    .select(SubmissionColumns::as_select())
+                    .load(sqlite_connection)?
+                    .into_iter()
+                    .map(|submission_columns| {
+                        submission_from_columns(sqlite_connection, submission_columns)
+                    })
+                    .collect()
+            })
+            .await
     }
 
     pub async fn update_submission_state(
@@ -883,35 +939,38 @@ impl ActivityHistory {
         content_sha256: &str,
         submission_state: SubmissionState,
     ) -> Result<(), ActivityHistoryFailure> {
-        let submission_target = submission_state.submission_target();
-        let database_connection = self.open_connection().await?;
-        in_transaction(&database_connection, async {
-            delete_status_details(&database_connection, content_sha256, submission_target).await?;
-            let updated_rows = database_connection
-                .execute(
-                    &format!(
-                        "UPDATE submissions SET submission_status = ?4 WHERE \
-                         {SUBMISSION_KEY_FILTER}"
-                    ),
-                    key_values(content_sha256, submission_target)
-                        .into_iter()
-                        .chain([Value::Text(
-                            submission_state.stored_status_name().to_owned(),
-                        )])
-                        .collect::<Vec<_>>(),
-                )
-                .await?;
-            if updated_rows == 0 {
-                return Err(ActivityHistoryFailure::StoredSubmissionUnreadable);
-            }
-            insert_status_details(&database_connection, content_sha256, &submission_state).await
-        })
-        .await
+        let submission_key =
+            SubmissionKey::for_target(content_sha256, submission_state.submission_target());
+        self.open_connection()
+            .await?
+            .interact(move |sqlite_connection| {
+                sqlite_connection.immediate_transaction(|transaction_connection| {
+                    delete_status_details(transaction_connection, &submission_key)?;
+                    let updated_submissions =
+                        diesel::update(submissions::table.find(submission_key.primary_key()))
+                            .set(
+                                submissions::submission_status
+                                    .eq(submission_state.stored_status_name()),
+                            )
+                            .execute(transaction_connection)?;
+                    if updated_submissions == 0 {
+                        return Err(ActivityHistoryFailure::StoredSubmissionUnreadable);
+                    }
+                    insert_status_details(
+                        transaction_connection,
+                        &submission_key,
+                        &submission_state,
+                    )
+                })
+            })
+            .await
     }
 }
 
 #[cfg(test)]
 mod submission_history_store_tests {
+    use diesel::connection::SimpleConnection;
+
     use super::*;
 
     const SAMPLE_SHA256: &str = "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f";
@@ -992,21 +1051,46 @@ mod submission_history_store_tests {
         ActivityHistory::at_database_path(temporary_root.path().join("lazaret.db"))
     }
 
+    fn inspection_connection(temporary_root: &tempfile::TempDir) -> SqliteConnection {
+        let mut sqlite_connection = SqliteConnection::establish(
+            temporary_root
+                .path()
+                .join("lazaret.db")
+                .to_str()
+                .expect("utf-8 path"),
+        )
+        .expect("sqlite");
+        sqlite_connection
+            .batch_execute("PRAGMA foreign_keys = ON")
+            .expect("foreign keys");
+        sqlite_connection
+    }
+
     fn detail_row_count(temporary_root: &tempfile::TempDir) -> i64 {
-        let sqlite_connection =
-            rusqlite::Connection::open(temporary_root.path().join("lazaret.db")).expect("sqlite");
-        DETAIL_TABLES
-            .iter()
-            .map(|detail_table| {
-                sqlite_connection
-                    .query_row(
-                        &format!("SELECT COUNT(*) FROM {detail_table}"),
-                        [],
-                        |count_row| count_row.get::<_, i64>(0),
-                    )
-                    .expect("detail count")
-            })
-            .sum()
+        let mut sqlite_connection = inspection_connection(temporary_root);
+        [
+            settled_database_versions::table
+                .count()
+                .get_result::<i64>(&mut sqlite_connection),
+            false_positive_signatures::table
+                .count()
+                .get_result::<i64>(&mut sqlite_connection),
+            clamav_review_settlements::table
+                .count()
+                .get_result::<i64>(&mut sqlite_connection),
+            virustotal_analyses::table
+                .count()
+                .get_result::<i64>(&mut sqlite_connection),
+            virustotal_verdicts::table
+                .count()
+                .get_result::<i64>(&mut sqlite_connection),
+            upload_refusals::table
+                .count()
+                .get_result::<i64>(&mut sqlite_connection),
+        ]
+        .into_iter()
+        .map(|counted_rows| counted_rows.expect("detail count"))
+        .sum()
     }
 
     #[tokio::test]
@@ -1208,12 +1292,10 @@ mod submission_history_store_tests {
         let temporary_root = tempfile::tempdir().expect("temporary root");
         let history = fixture_history(&temporary_root);
         drop(history.list_submissions().await.expect("schema created"));
-        let sqlite_connection =
-            rusqlite::Connection::open(temporary_root.path().join("lazaret.db")).expect("sqlite");
+        let mut sqlite_connection = inspection_connection(&temporary_root);
         sqlite_connection
-            .execute_batch(&format!(
-                "PRAGMA foreign_keys=ON;
-                 INSERT INTO submissions VALUES ('{SAMPLE_SHA256}', 'clamav', 'missed_malware', \
+            .batch_execute(&format!(
+                "INSERT INTO submissions VALUES ('{SAMPLE_SHA256}', 'clamav', 'missed_malware', \
                  'a', 1, 'awaiting_review');
                  INSERT INTO submissions VALUES ('{SAMPLE_SHA256}', 'virustotal', \
                  'malware_sample', 'a', 1, 'analysis_queued');
@@ -1261,20 +1343,19 @@ mod submission_history_store_tests {
         .into_iter()
         .for_each(|invalid_insert| {
             assert!(
-                sqlite_connection.execute(&invalid_insert, []).is_err(),
+                sqlite_connection.batch_execute(&invalid_insert).is_err(),
                 "accepted: {invalid_insert}"
             );
         });
         assert!(
-            sqlite_connection
-                .execute(
-                    &format!(
-                        "UPDATE submissions SET submission_status = 'refused' WHERE \
-                         submission_service = 'virustotal' AND content_sha256 = '{SAMPLE_SHA256}'"
-                    ),
-                    [],
-                )
-                .is_err()
+            diesel::update(
+                submissions::table
+                    .filter(submissions::submission_service.eq("virustotal"))
+                    .filter(submissions::content_sha256.eq(SAMPLE_SHA256)),
+            )
+            .set(submissions::submission_status.eq("refused"))
+            .execute(&mut sqlite_connection)
+            .is_err()
         );
     }
 
@@ -1293,15 +1374,10 @@ mod submission_history_store_tests {
             ))
             .await
             .expect("recorded");
-        let version_rows: i64 =
-            rusqlite::Connection::open(temporary_root.path().join("lazaret.db"))
-                .expect("sqlite")
-                .query_row(
-                    "SELECT COUNT(*) FROM settled_database_versions",
-                    [],
-                    |count_row| count_row.get(0),
-                )
-                .expect("count");
+        let version_rows = settled_database_versions::table
+            .count()
+            .get_result::<i64>(&mut inspection_connection(&temporary_root))
+            .expect("count");
         assert_eq!(version_rows, 0);
     }
 
@@ -1310,15 +1386,16 @@ mod submission_history_store_tests {
         let temporary_root = tempfile::tempdir().expect("temporary root");
         let history = fixture_history(&temporary_root);
         drop(history.list_submissions().await.expect("schema created"));
-        rusqlite::Connection::open(temporary_root.path().join("lazaret.db"))
-            .expect("sqlite")
-            .execute(
-                &format!(
-                    "INSERT INTO submissions VALUES ('{SAMPLE_SHA256}', 'virustotal', \
-                     'malware_sample', 'a', 1, 'analysis_queued')"
-                ),
-                [],
-            )
+        diesel::insert_into(submissions::table)
+            .values(&SubmissionColumns {
+                content_sha256: SAMPLE_SHA256.to_owned(),
+                submission_service: "virustotal".to_owned(),
+                submission_kind: "malware_sample".to_owned(),
+                file_name: "a".to_owned(),
+                submitted_at_unix: 1,
+                submission_status: "analysis_queued".to_owned(),
+            })
+            .execute(&mut inspection_connection(&temporary_root))
             .expect("orphaned status");
         assert!(matches!(
             history.list_submissions().await,
@@ -1337,7 +1414,7 @@ mod submission_history_store_tests {
             Err(ActivityHistoryFailure::StoredSubmissionUnreadable)
         ));
         assert!(matches!(
-            SignatureDatabaseVersion::from_column_value(Value::Integer(-1)),
+            SignatureDatabaseVersion::from_stored_version(Some(-1)),
             Err(ActivityHistoryFailure::StoredSubmissionUnreadable)
         ));
     }

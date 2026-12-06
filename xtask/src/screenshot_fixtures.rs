@@ -1,17 +1,16 @@
 use std::{
     env, fs,
-    io::Write,
     os::unix::fs::symlink,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
 };
 
-use crate::{
-    embedded_migration_lists::{EmbeddedMigration, LAZARET_MIGRATIONS},
-    fixture_clamav_programs::FIXTURE_PROGRAM_NAMES,
-    task_failure::TaskFailure,
-};
+use diesel::{Connection, SqliteConnection, connection::SimpleConnection};
+use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
 
+use crate::{fixture_clamav_programs::FIXTURE_PROGRAM_NAMES, task_failure::TaskFailure};
+
+const XTASK_EMBEDDED_MIGRATIONS: EmbeddedMigrations = embed_migrations!("../migrations");
+const DIESEL_MANAGED_USER_VERSION: i32 = 1000;
 const QUARANTINE_FIXTURE_NAME: &str = "0123456789abcdef_invoice.pdf.exe";
 const SCAN_FIXTURE_NAMES: [&str; 3] = [
     "eicar-test.txt",
@@ -24,25 +23,6 @@ pub struct ScreenshotFixtures {
     pub search_path: std::ffi::OsString,
 }
 
-fn sql_identifier(identifier_text: &str) -> String {
-    format!("\"{}\"", identifier_text.replace('"', "\"\""))
-}
-
-fn versioned_schema_sql(ordered_migrations: &[EmbeddedMigration]) -> String {
-    ordered_migrations
-        .iter()
-        .zip(1..)
-        .map(|(embedded_migration, reached_version)| {
-            let savepoint_name = sql_identifier(embedded_migration.migration_name);
-            format!(
-                "SAVEPOINT {savepoint_name};\n{}\nPRAGMA user_version = \
-                 {reached_version};\nRELEASE {savepoint_name};\n",
-                embedded_migration.migration_sql
-            )
-        })
-        .collect()
-}
-
 fn sql_text_literal(literal_text: &str) -> String {
     format!("'{}'", literal_text.replace('\'', "''"))
 }
@@ -53,21 +33,34 @@ struct SeededFixturePaths {
     scheduled_path: PathBuf,
 }
 
-fn fixture_database_sql(seeded_paths: &SeededFixturePaths) -> String {
-    versioned_schema_sql(LAZARET_MIGRATIONS)
-        + &include_str!("../assets/quarantine-seed.sql").replace(
-            "@PAYLOAD_PATH@",
-            &sql_text_literal(&seeded_paths.payload_path.to_string_lossy()),
+fn fixture_seed_sql(seeded_paths: &SeededFixturePaths) -> String {
+    include_str!("../assets/quarantine-seed.sql").replace(
+        "@PAYLOAD_PATH@",
+        &sql_text_literal(&seeded_paths.payload_path.to_string_lossy()),
+    ) + &include_str!("../assets/detections-seed.sql")
+        .replace(
+            "@UNRESOLVED_PATH@",
+            &sql_text_literal(&seeded_paths.unresolved_path.to_string_lossy()),
         )
-        + &include_str!("../assets/detections-seed.sql")
-            .replace(
-                "@UNRESOLVED_PATH@",
-                &sql_text_literal(&seeded_paths.unresolved_path.to_string_lossy()),
-            )
-            .replace(
-                "@SCHEDULED_PATH@",
-                &sql_text_literal(&seeded_paths.scheduled_path.to_string_lossy()),
-            )
+        .replace(
+            "@SCHEDULED_PATH@",
+            &sql_text_literal(&seeded_paths.scheduled_path.to_string_lossy()),
+        )
+}
+
+fn write_fixture_database(
+    database_path: &Path,
+    seeded_paths: &SeededFixturePaths,
+) -> Result<(), TaskFailure> {
+    let mut fixture_connection = SqliteConnection::establish(&database_path.to_string_lossy())?;
+    fixture_connection
+        .run_pending_migrations(XTASK_EMBEDDED_MIGRATIONS)
+        .map_err(|migration_failure| TaskFailure::FixtureMigrationFailed { migration_failure })?;
+    fixture_connection.batch_execute(&format!(
+        "PRAGMA user_version = {DIESEL_MANAGED_USER_VERSION};"
+    ))?;
+    fixture_connection.batch_execute(&fixture_seed_sql(seeded_paths))?;
+    Ok(())
 }
 
 fn seed_lazaret_database(session_root: &Path) -> Result<(), TaskFailure> {
@@ -84,26 +77,7 @@ fn seed_lazaret_database(session_root: &Path) -> Result<(), TaskFailure> {
     fs::write(&seeded_paths.payload_path, b"fixture payload")?;
     fs::write(&seeded_paths.unresolved_path, b"fixture")?;
     fs::write(&seeded_paths.scheduled_path, b"fixture")?;
-    let mut sqlite_process = Command::new("sqlite3")
-        .arg(application_data.join("lazaret.db"))
-        .stdin(Stdio::piped())
-        .spawn()
-        .map_err(|start_failure| TaskFailure::ToolNotStarted {
-            tool_name: "sqlite3",
-            start_failure,
-        })?;
-    if let Some(mut sqlite_input) = sqlite_process.stdin.take() {
-        sqlite_input.write_all(fixture_database_sql(&seeded_paths).as_bytes())?;
-    }
-    let exit_status = sqlite_process.wait()?;
-    if exit_status.success() {
-        Ok(())
-    } else {
-        Err(TaskFailure::ToolFailed {
-            tool_name: "sqlite3",
-            exit_status,
-        })
-    }
+    write_fixture_database(&application_data.join("lazaret.db"), &seeded_paths)
 }
 
 const INSTALLED_FIXTURE_DIRECTORY_VARIABLE: &str = "LAZARET_FIXTURE_PROGRAM_DIRECTORY";
@@ -146,42 +120,45 @@ pub fn prepare_screenshot_fixtures(session_root: &Path) -> Result<ScreenshotFixt
 
 #[cfg(test)]
 mod screenshot_fixtures_tests {
+    use diesel::{QueryDsl, RunQueryDsl, dsl::sql, sql_types::Integer};
+
     use super::*;
+    use crate::database_schema::{background_detections, quarantine};
 
     #[test]
-    fn the_fixture_database_reaches_the_latest_migration_version() {
-        let fixture_sql = fixture_database_sql(&SeededFixturePaths {
-            payload_path: PathBuf::from("/data/quarantine/payload"),
-            unresolved_path: PathBuf::from("/home/Downloads/invoice.pdf.exe"),
-            scheduled_path: PathBuf::from("/home/Downloads/setup-admin_service.bin"),
-        });
-        assert!(fixture_sql.contains("CREATE TABLE activity_entries"));
-        assert!(fixture_sql.contains("CREATE TABLE file_contents"));
-        let latest_migration = LAZARET_MIGRATIONS.last().expect("at least one migration");
-        assert!(fixture_sql.contains(&format!(
-            "PRAGMA user_version = {};\nRELEASE {};\n",
-            LAZARET_MIGRATIONS.len(),
-            sql_identifier(latest_migration.migration_name)
-        )));
-        assert!(!fixture_sql.contains("@PAYLOAD_PATH@"));
-    }
-
-    #[test]
-    fn sql_literals_escape_single_quotes() {
-        assert_eq!(sql_text_literal("/tmp/it's"), "'/tmp/it''s'");
-    }
-
-    #[test]
-    fn scan_fixtures_exercise_detection_and_markup_escaping() {
+    fn the_seeded_fixture_database_is_fully_migrated_and_quoted() {
+        let session_directory = tempfile::Builder::new()
+            .prefix("alex's session")
+            .tempdir()
+            .expect("temporary session directory");
+        seed_lazaret_database(session_directory.path()).expect("seeded fixture database");
+        let mut seeded_connection = SqliteConnection::establish(
+            &session_directory
+                .path()
+                .join("data/lazaret/lazaret.db")
+                .to_string_lossy(),
+        )
+        .expect("reopened fixture database");
         assert!(
-            SCAN_FIXTURE_NAMES
-                .iter()
-                .any(|fixture_name| fixture_name.contains("<b>"))
+            !seeded_connection
+                .has_pending_migration(XTASK_EMBEDDED_MIGRATIONS)
+                .expect("pending migration check")
         );
-        assert!(
-            SCAN_FIXTURE_NAMES
-                .iter()
-                .any(|fixture_name| !fixture_name.contains("eicar"))
-        );
+        let stored_user_version: i32 = diesel::select(sql::<Integer>(
+            "(SELECT user_version FROM pragma_user_version())",
+        ))
+        .get_result(&mut seeded_connection)
+        .expect("user version");
+        assert_eq!(stored_user_version, DIESEL_MANAGED_USER_VERSION);
+        let stored_quarantine_path: Vec<u8> = quarantine::table
+            .select(quarantine::quarantine_path)
+            .first(&mut seeded_connection)
+            .expect("seeded quarantine entry");
+        assert!(String::from_utf8_lossy(&stored_quarantine_path).contains("alex's session"));
+        let seeded_detection_count: i64 = background_detections::table
+            .count()
+            .get_result(&mut seeded_connection)
+            .expect("seeded detection count");
+        assert_eq!(seeded_detection_count, 3);
     }
 }

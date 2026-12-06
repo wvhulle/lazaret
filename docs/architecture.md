@@ -165,7 +165,7 @@ flowchart LR
 
 Lazaret keeps one SQLite database, `lazaret.db`, in `~/.local/share/lazaret` (or `$XDG_DATA_HOME/lazaret`), with the quarantined payloads in `quarantine` next to it. Inside the Flatpak this sits in the sandbox.
 
-- **Migrations**: the numbered files in `migrations/` are compiled in and applied in order, each in its own transaction. A database from a newer release is refused without being changed.
+- **Migrations**: the Diesel migrations in `migrations/` are compiled in and applied together in one transaction, so a database is never left half upgraded. Databases from releases before Diesel are recognised by their `user_version` and adopted without re-running their steps. A database with a migration this release doesn't know is refused without being changed, and `user_version` is set so that those older releases refuse a database they can't read.
 - **Locks**: `lazaret.lock` lets one connection use the database at a time. `quarantine.lock` lets one process move files in or out of quarantine; a scheduled scan that finds it taken leaves its detections in place.
 - **Shape**: each state that carries its own data has its own table, deleted with its parent, so no column holds a placeholder such as `0` or an empty string. `CHECK` constraints list the valid values, and foreign keys are always on.
 - **Hashes without keys**: submissions and detections name content by hash but don't depend on a quarantine entry, because the file may never have been quarantined or may be restored later.

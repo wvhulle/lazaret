@@ -71,10 +71,10 @@ pub fn options_table(documented_options: &DocumentedOptions) -> String {
     let table_rows: Vec<_> = documented_options
         .iter()
         .map(|(option_name, documented_option)| {
-            let default_cell = documented_option
-                .default
-                .as_ref()
-                .map_or_else(|| "none".to_owned(), |default_value| code_cell(&default_value.text));
+            let default_cell = documented_option.default.as_ref().map_or_else(
+                || "none".to_owned(),
+                |default_value| code_cell(&default_value.text),
+            );
             format!(
                 "| {} | {} | {} | {} |",
                 code_cell(option_name),

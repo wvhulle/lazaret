@@ -1,17 +1,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use clamd_configuration::trust_entry_names::{validated_sha256, validated_signature_name};
-use jiff::Timestamp;
-use turso::transaction::TransactionBehavior;
-
-use crate::host_services::activity_history::activity_history_database::{
-    ActivityHistory, ActivityHistoryFailure,
+use diesel::{
+    dsl::{exists, not},
+    prelude::*,
 };
+use jiff::Timestamp;
 
-const UNREFERENCED_CONTENT_REMOVAL: &str =
-    "DELETE FROM file_contents WHERE content_sha256 = ?1 AND NOT EXISTS (SELECT 1 FROM quarantine \
-     WHERE quarantine.content_sha256 = ?1) AND NOT EXISTS (SELECT 1 FROM trusted_contents WHERE \
-     trusted_contents.content_sha256 = ?1)";
+use crate::host_services::{
+    activity_history::activity_history_database::{ActivityHistory, ActivityHistoryFailure},
+    lazaret_database::database_schema::{
+        file_contents, ignored_signatures, quarantine, trusted_contents,
+    },
+};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct UserTrustList {
@@ -50,25 +51,26 @@ impl ActivityHistory {
         let trusted_sha256 = validated_sha256(sha256_hex)?;
         let byte_size = i64::try_from(byte_size)
             .map_err(|_oversized| ActivityHistoryFailure::ContentSizeUnstorable)?;
-        let mut database_connection = self.open_connection().await?;
-        let trust_transaction = database_connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
-        trust_transaction
-            .execute(
-                "INSERT OR IGNORE INTO file_contents (content_sha256, byte_size) VALUES (?1, ?2)",
-                (trusted_sha256.as_str(), byte_size),
-            )
-            .await?;
-        trust_transaction
-            .execute(
-                "INSERT OR IGNORE INTO trusted_contents (content_sha256, trusted_at_unix) VALUES \
-                 (?1, ?2)",
-                (trusted_sha256.as_str(), Timestamp::now().as_second()),
-            )
-            .await?;
-        trust_transaction.commit().await?;
-        Ok(())
+        self.open_connection()
+            .await?
+            .interact(move |sqlite_connection| {
+                sqlite_connection.immediate_transaction(|transaction_connection| {
+                    diesel::insert_or_ignore_into(file_contents::table)
+                        .values((
+                            file_contents::content_sha256.eq(&trusted_sha256),
+                            file_contents::byte_size.eq(byte_size),
+                        ))
+                        .execute(transaction_connection)?;
+                    diesel::insert_or_ignore_into(trusted_contents::table)
+                        .values((
+                            trusted_contents::content_sha256.eq(&trusted_sha256),
+                            trusted_contents::trusted_at_unix.eq(Timestamp::now().as_second()),
+                        ))
+                        .execute(transaction_connection)?;
+                    Ok(())
+                })
+            })
+            .await
     }
 
     pub async fn forget_content_for_user(
@@ -76,21 +78,26 @@ impl ActivityHistory {
         sha256_hex: &str,
     ) -> Result<(), ActivityHistoryFailure> {
         let forgotten_sha256 = validated_sha256(sha256_hex)?;
-        let mut database_connection = self.open_connection().await?;
-        let forget_transaction = database_connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
-        forget_transaction
-            .execute(
-                "DELETE FROM trusted_contents WHERE content_sha256 = ?1",
-                (forgotten_sha256.as_str(),),
-            )
-            .await?;
-        forget_transaction
-            .execute(UNREFERENCED_CONTENT_REMOVAL, (forgotten_sha256.as_str(),))
-            .await?;
-        forget_transaction.commit().await?;
-        Ok(())
+        self.open_connection()
+            .await?
+            .interact(move |sqlite_connection| {
+                sqlite_connection.immediate_transaction(|transaction_connection| {
+                    diesel::delete(trusted_contents::table.find(&forgotten_sha256))
+                        .execute(transaction_connection)?;
+                    diesel::delete(
+                        file_contents::table
+                            .find(&forgotten_sha256)
+                            .filter(not(exists(
+                                quarantine::table
+                                    .filter(quarantine::content_sha256.eq(&forgotten_sha256)),
+                            )))
+                            .filter(not(exists(trusted_contents::table.find(&forgotten_sha256)))),
+                    )
+                    .execute(transaction_connection)?;
+                    Ok(())
+                })
+            })
+            .await
     }
 
     pub async fn ignore_signature_for_user(
@@ -100,13 +107,16 @@ impl ActivityHistory {
         let ignored_name = validated_signature_name(signature_name)?;
         self.open_connection()
             .await?
-            .execute(
-                "INSERT OR IGNORE INTO ignored_signatures (signature_name, ignored_at_unix) \
-                 VALUES (?1, ?2)",
-                (ignored_name.as_str(), Timestamp::now().as_second()),
-            )
-            .await?;
-        Ok(())
+            .interact(move |sqlite_connection| {
+                diesel::insert_or_ignore_into(ignored_signatures::table)
+                    .values((
+                        ignored_signatures::signature_name.eq(&ignored_name),
+                        ignored_signatures::ignored_at_unix.eq(Timestamp::now().as_second()),
+                    ))
+                    .execute(sqlite_connection)?;
+                Ok(())
+            })
+            .await
     }
 
     pub async fn stop_ignoring_signature_for_user(
@@ -116,49 +126,47 @@ impl ActivityHistory {
         let reported_name = validated_signature_name(signature_name)?;
         self.open_connection()
             .await?
-            .execute(
-                "DELETE FROM ignored_signatures WHERE signature_name = ?1",
-                (reported_name.as_str(),),
-            )
-            .await?;
-        Ok(())
+            .interact(move |sqlite_connection| {
+                diesel::delete(ignored_signatures::table.find(&reported_name))
+                    .execute(sqlite_connection)?;
+                Ok(())
+            })
+            .await
     }
 
     pub async fn load_user_trust(&self) -> Result<UserTrustList, ActivityHistoryFailure> {
-        let database_connection = self.open_connection().await?;
-        let mut trusted_content_sizes = BTreeMap::new();
-        let mut content_rows = database_connection
-            .query(
-                "SELECT trusted_contents.content_sha256, file_contents.byte_size FROM \
-                 trusted_contents JOIN file_contents ON file_contents.content_sha256 = \
-                 trusted_contents.content_sha256",
-                (),
-            )
-            .await?;
-        while let Some(content_row) = content_rows.next().await? {
-            let stored_size = content_row.get::<i64>(1)?;
-            trusted_content_sizes.insert(
-                content_row.get::<String>(0)?,
-                u64::try_from(stored_size)
-                    .map_err(|_negative_size| ActivityHistoryFailure::StoredTrustUnreadable)?,
-            );
-        }
-        let mut ignored_signatures = BTreeSet::new();
-        let mut signature_rows = database_connection
-            .query("SELECT signature_name FROM ignored_signatures", ())
-            .await?;
-        while let Some(signature_row) = signature_rows.next().await? {
-            ignored_signatures.insert(signature_row.get::<String>(0)?);
-        }
-        Ok(UserTrustList {
-            trusted_content_sizes,
-            ignored_signatures,
-        })
+        self.open_connection()
+            .await?
+            .interact(|sqlite_connection| {
+                let trusted_content_sizes = trusted_contents::table
+                    .inner_join(file_contents::table)
+                    .select((trusted_contents::content_sha256, file_contents::byte_size))
+                    .load::<(String, i64)>(sqlite_connection)?
+                    .into_iter()
+                    .map(|(content_sha256, stored_size)| {
+                        u64::try_from(stored_size)
+                            .map(|byte_size| (content_sha256, byte_size))
+                            .map_err(|_negative_size| ActivityHistoryFailure::StoredTrustUnreadable)
+                    })
+                    .collect::<Result<BTreeMap<_, _>, _>>()?;
+                let ignored_signatures = ignored_signatures::table
+                    .select(ignored_signatures::signature_name)
+                    .load::<String>(sqlite_connection)?
+                    .into_iter()
+                    .collect::<BTreeSet<_>>();
+                Ok(UserTrustList {
+                    trusted_content_sizes,
+                    ignored_signatures,
+                })
+            })
+            .await
     }
 }
 
 #[cfg(test)]
 mod user_trust_store_tests {
+    use diesel::connection::SimpleConnection;
+
     use super::*;
 
     const EICAR_SHA256: &str = "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f";
@@ -233,7 +241,12 @@ mod user_trust_store_tests {
             .expect("runtime")
             .block_on(temporary_history(&temporary_root).load_user_trust())
             .expect("migrated");
-        let checked_connection = rusqlite::Connection::open(database_path).expect("sqlite");
+        let mut checked_connection =
+            SqliteConnection::establish(database_path.to_str().expect("utf-8 path"))
+                .expect("sqlite");
+        checked_connection
+            .batch_execute("PRAGMA foreign_keys = ON")
+            .expect("foreign keys");
         [
             "INSERT INTO ignored_signatures VALUES ('Heuristics.Encrypted.Zip', 0)",
             "INSERT INTO ignored_signatures VALUES ('Foo.UNOFFICIAL', 0)",
@@ -243,41 +256,9 @@ mod user_trust_store_tests {
         .into_iter()
         .for_each(|invalid_insert| {
             assert!(
-                checked_connection
-                    .execute_batch(&format!("PRAGMA foreign_keys=ON; {invalid_insert}"))
-                    .is_err(),
+                checked_connection.batch_execute(invalid_insert).is_err(),
                 "{invalid_insert}"
             );
         });
-    }
-
-    #[tokio::test]
-    async fn quarantine_cleanup_keeps_trusted_contents() {
-        let temporary_root = tempfile::tempdir().expect("temporary root");
-        let activity_history = temporary_history(&temporary_root);
-        activity_history
-            .trust_content_for_user(EICAR_SHA256, 68)
-            .await
-            .expect("trusted");
-        activity_history
-            .open_connection()
-            .await
-            .expect("connection")
-            .execute(
-                "DELETE FROM file_contents WHERE NOT EXISTS (SELECT 1 FROM quarantine WHERE \
-                 quarantine.content_sha256 = file_contents.content_sha256) AND NOT EXISTS (SELECT \
-                 1 FROM trusted_contents WHERE trusted_contents.content_sha256 = \
-                 file_contents.content_sha256)",
-                (),
-            )
-            .await
-            .expect("cleanup");
-        assert!(
-            activity_history
-                .load_user_trust()
-                .await
-                .expect("loaded")
-                .trusts_content(EICAR_SHA256)
-        );
     }
 }

@@ -8,6 +8,7 @@
   gtk4,
   libadwaita,
   systemdLibs,
+  sqlite,
   dconf,
   adwaita-icon-theme,
   hicolor-icon-theme,
@@ -53,6 +54,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
     gtk4
     libadwaita
     systemdLibs
+    sqlite
     adwaita-icon-theme
     dconf
   ];

@@ -10,6 +10,10 @@ fn main() {
     let output_directory = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
     let locales_directory = manifest_directory.join("locales");
     println!("cargo:rerun-if-changed={}", locales_directory.display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        manifest_directory.join("migrations").display()
+    );
     let generated_messages =
         match generate_message_functions(&locales_directory, SOURCE_LANGUAGE_TAG) {
             Ok(generated_messages) => generated_messages,

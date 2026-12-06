@@ -84,11 +84,13 @@ In CI the two journeys run as separate jobs and push their results to Cachix, so
 
 ## Changing the database schema
 
-The schema of `lazaret.db` lives in the numbered SQL files in `migrations/`.
+The schema of `lazaret.db` is managed with [Diesel](https://diesel.rs) migrations in `migrations/`, one directory per change with an `up.sql` and a `down.sql`. They are compiled into the binary and applied when Lazaret opens the database. `src/host_services/lazaret_database/database_schema.rs` is generated from them; don't edit it by hand.
 
-1. Add the next numbered file, and append it to the embedded migration list (search the source for the name of the previous file).
-2. Never edit a file that a release has shipped: databases that already ran it won't run it again.
-3. Test with a database at the previous version: create it without your file, add rows, then open it with the current code and check the rows.
+1. Create the migration in the dev shell: `diesel migration generate <descriptive_name>`, then write `up.sql` and the `down.sql` that undoes it.
+2. Apply it to a scratch database, which also regenerates the schema file: `diesel migration run --database-url /tmp/schema.db`. Check that it reverses cleanly with `diesel migration redo --database-url /tmp/schema.db`.
+3. SQLite reports `INTEGER` as 32-bit and single-column text keys as nullable, so `diesel.toml` applies `database_schema.patch` to the generated file. If the patch no longer applies, regenerate it as a diff from the plain `diesel print-schema` output.
+4. Never edit a migration that a release has shipped: databases that already ran it won't run it again.
+5. Test with a database at the previous version: create it without your migration, add rows, then open it with the current code and check the rows.
 
 ## Translations
 

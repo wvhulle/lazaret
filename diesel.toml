@@ -1,0 +1,8 @@
+[print_schema]
+file = "src/host_services/lazaret_database/database_schema.rs"
+custom_type_derives = ["diesel::query_builder::QueryId", "Clone"]
+sqlite_integer_primary_key_is_bigint = true
+patch_file = "src/host_services/lazaret_database/database_schema.patch"
+
+[migrations_directory]
+dir = "migrations"

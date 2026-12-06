@@ -17,7 +17,7 @@ path = "src/main.rs"
 enum_variant_names = "allow"
 
 [package.metadata.cargo-machete]
-ignored = ["icu_datetime", "lazaret-clamd-configuration"]
+ignored = ["icu_datetime", "lazaret-clamd-configuration", "libsqlite3-sys"]
 
 [dependencies]
 futures = "0.3.34"
@@ -39,7 +39,9 @@ tempfile = "3"
 thiserror = "2"
 tokio = { version = "1.54", features = ["io-util", "process", "fs", "rt", "rt-multi-thread", "sync", "time"] }
 tokio-stream = { version = "0.1", features = ["io-util"] }
-turso = { version = "=0.8.3", default-features = false }
+diesel = { version = "2.4", default-features = false, features = ["sqlite", "returning_clauses_for_sqlite_3_35"] }
+diesel_migrations = { version = "2.4", features = ["sqlite"] }
+libsqlite3-sys = { version = "0.39", features = ["bundled"] }
 zbus = { version = "5.19", default-features = false, features = ["tokio"] }
 inotify = "0.11"
 icu = { version = "2.4.0", features = ["sync"] }
@@ -61,7 +63,6 @@ unix_mode = "0.1.4"
 
 [dev-dependencies]
 libc = "0.2"
-rusqlite = { version = "0.41", features = ["bundled"] }
 tokio = { version = "1.54", features = ["macros", "rt-multi-thread"] }
 
 [build-dependencies]

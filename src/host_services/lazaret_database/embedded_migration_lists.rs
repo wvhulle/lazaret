@@ -1,15 +1,11 @@
-pub struct EmbeddedMigration {
-    pub migration_name: &'static str,
-    pub migration_sql: &'static str,
-}
+use diesel_migrations::{EmbeddedMigrations, embed_migrations};
 
-pub const LAZARET_MIGRATIONS: &[EmbeddedMigration] = &[
-    EmbeddedMigration {
-        migration_name: "0001_baseline",
-        migration_sql: include_str!("../../../migrations/0001_baseline.sql"),
-    },
-    EmbeddedMigration {
-        migration_name: "0002_per_user_trust",
-        migration_sql: include_str!("../../../migrations/0002_per_user_trust.sql"),
-    },
-];
+pub const LAZARET_MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations");
+
+#[cfg(test)]
+pub const TWO_STEP_TEST_MIGRATIONS: EmbeddedMigrations =
+    embed_migrations!("src/host_services/lazaret_database/test_migrations/two_steps");
+
+#[cfg(test)]
+pub const FAILING_SECOND_STEP_TEST_MIGRATIONS: EmbeddedMigrations =
+    embed_migrations!("src/host_services/lazaret_database/test_migrations/failing_second_step");

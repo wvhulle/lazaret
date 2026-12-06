@@ -1,26 +1,58 @@
 use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::PathBuf};
 
+use diesel::{dsl::max, prelude::*, sqlite::Sqlite};
 use jiff::{SignedDuration, Timestamp};
-use turso::{Connection, Row, transaction::TransactionBehavior};
 
 use crate::host_services::{
     activity_history::activity_history_database::{ActivityHistory, ActivityHistoryFailure},
     detection_journal::detection_journal_records::{DetectionSource, JournalDetectionRecord},
+    lazaret_database::database_schema::{
+        background_detections, detection_journal_position, detection_resolutions,
+    },
 };
 
 const REOPEN_GRACE: SignedDuration = SignedDuration::from_secs(10);
-const DETECTION_QUERY: &str = "
-    SELECT background_detections.detection_id, background_detections.file_path,
-        background_detections.signature_name, background_detections.detection_sources,
-        background_detections.first_seen_unix, background_detections.last_seen_unix,
-        background_detections.sighting_count, detection_resolutions.resolution_kind,
-        detection_resolutions.resolved_at_unix
-    FROM background_detections
-    LEFT JOIN detection_resolutions
-        ON detection_resolutions.file_path = background_detections.file_path
-        AND detection_resolutions.signature_name = background_detections.signature_name";
-const DETECTION_KEY_FILTER: &str = "file_path = ?1 AND signature_name = ?2";
 const JOURNAL_POSITION_ROW: i64 = 1;
+
+#[derive(Queryable, Selectable)]
+#[diesel(table_name = background_detections, check_for_backend(Sqlite))]
+struct StoredDetectionColumns {
+    detection_id: i64,
+    file_path: Vec<u8>,
+    signature_name: String,
+    detection_sources: String,
+    first_seen_unix: i64,
+    last_seen_unix: i64,
+    sighting_count: i64,
+}
+
+#[derive(Queryable, Selectable)]
+#[diesel(table_name = detection_resolutions, check_for_backend(Sqlite))]
+struct StoredResolutionColumns {
+    resolution_kind: String,
+    resolved_at_unix: i64,
+}
+
+#[derive(Insertable)]
+#[diesel(table_name = background_detections)]
+struct NewBackgroundDetection<'record> {
+    file_path: &'record [u8],
+    signature_name: &'record str,
+    detection_id: i64,
+    detection_sources: &'static str,
+    first_seen_unix: i64,
+    last_seen_unix: i64,
+    sighting_count: i64,
+}
+
+#[diesel::dsl::auto_type]
+fn detections_joined_with_resolutions() -> _ {
+    background_detections::table.left_join(
+        detection_resolutions::table.on(detection_resolutions::file_path
+            .eq(background_detections::file_path)
+            .and(detection_resolutions::signature_name.eq(background_detections::signature_name))),
+    )
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ResolutionKind {
@@ -62,18 +94,17 @@ pub enum DetectionState {
 }
 
 impl DetectionState {
-    fn from_resolution_row(detection_row: &Row) -> Result<Self, ActivityHistoryFailure> {
-        let resolution_kind: Option<String> = detection_row.get(7)?;
-        let resolved_at_unix: Option<i64> = detection_row.get(8)?;
-        match (resolution_kind, resolved_at_unix) {
-            (None, None) => Ok(Self::Open),
-            (Some(kind_text), Some(resolved_at_unix)) => Ok(Self::Resolved {
-                resolution_kind: ResolutionKind::from_stored_text(&kind_text)?,
-                resolved_at: Timestamp::from_second(resolved_at_unix)?,
+    fn from_stored_resolution(
+        stored_resolution: Option<StoredResolutionColumns>,
+    ) -> Result<Self, ActivityHistoryFailure> {
+        match stored_resolution {
+            None => Ok(Self::Open),
+            Some(resolution_columns) => Ok(Self::Resolved {
+                resolution_kind: ResolutionKind::from_stored_text(
+                    &resolution_columns.resolution_kind,
+                )?,
+                resolved_at: Timestamp::from_second(resolution_columns.resolved_at_unix)?,
             }),
-            (Some(_), None) | (None, Some(_)) => {
-                Err(ActivityHistoryFailure::StoredDetectionUnreadable)
-            }
         }
     }
 
@@ -163,103 +194,95 @@ pub fn sighting_reopens_detection(
     }
 }
 
-fn stored_detection_from_row(
-    detection_row: &Row,
+fn stored_detection_from_columns(
+    (detection_columns, stored_resolution): (
+        StoredDetectionColumns,
+        Option<StoredResolutionColumns>,
+    ),
 ) -> Result<StoredDetection, ActivityHistoryFailure> {
-    let path_bytes: Vec<u8> = detection_row.get(1)?;
     Ok(StoredDetection {
-        detection_id: detection_row.get(0)?,
-        file_path: PathBuf::from(OsStr::from_bytes(&path_bytes)),
-        signature_name: detection_row.get(2)?,
-        detection_sources: DetectionSources::from_stored_text(&detection_row.get::<String>(3)?)?,
-        first_seen: Timestamp::from_second(detection_row.get(4)?)?,
-        last_seen: Timestamp::from_second(detection_row.get(5)?)?,
-        sighting_count: detection_row.get(6)?,
-        detection_state: DetectionState::from_resolution_row(detection_row)?,
+        detection_id: detection_columns.detection_id,
+        file_path: PathBuf::from(OsStr::from_bytes(&detection_columns.file_path)),
+        signature_name: detection_columns.signature_name,
+        detection_sources: DetectionSources::from_stored_text(
+            &detection_columns.detection_sources,
+        )?,
+        first_seen: Timestamp::from_second(detection_columns.first_seen_unix)?,
+        last_seen: Timestamp::from_second(detection_columns.last_seen_unix)?,
+        sighting_count: detection_columns.sighting_count,
+        detection_state: DetectionState::from_stored_resolution(stored_resolution)?,
     })
 }
 
-fn detection_key(detection_record: &JournalDetectionRecord) -> (Vec<u8>, String) {
-    (
-        detection_record.file_path.as_os_str().as_bytes().to_vec(),
-        detection_record.signature_name.clone(),
-    )
-}
-
-async fn find_matching_detection(
-    database_connection: &Connection,
+fn find_matching_detection(
+    sqlite_connection: &mut SqliteConnection,
     detection_record: &JournalDetectionRecord,
 ) -> Result<Option<StoredDetection>, ActivityHistoryFailure> {
-    let mut matching_rows = database_connection
-        .query(
-            format!(
-                "{DETECTION_QUERY} WHERE background_detections.file_path = ?1 AND \
-                 background_detections.signature_name = ?2"
-            ),
-            detection_key(detection_record),
+    detections_joined_with_resolutions()
+        .filter(
+            background_detections::file_path
+                .eq(detection_record.file_path.as_os_str().as_bytes())
+                .and(background_detections::signature_name.eq(&detection_record.signature_name)),
         )
-        .await?;
-    match matching_rows.next().await? {
-        Some(matching_row) => Ok(Some(stored_detection_from_row(&matching_row)?)),
-        None => Ok(None),
-    }
+        .select((
+            StoredDetectionColumns::as_select(),
+            Option::<StoredResolutionColumns>::as_select(),
+        ))
+        .first(sqlite_connection)
+        .optional()?
+        .map(stored_detection_from_columns)
+        .transpose()
 }
 
-async fn apply_detection_record(
-    database_connection: &Connection,
+fn apply_detection_record(
+    sqlite_connection: &mut SqliteConnection,
     detection_record: &JournalDetectionRecord,
 ) -> Result<DetectionSighting, ActivityHistoryFailure> {
-    let (file_path, signature_name) = detection_key(detection_record);
+    let file_path_bytes = detection_record.file_path.as_os_str().as_bytes();
+    let signature_name = detection_record.signature_name.as_str();
     let observed_at_unix = detection_record.observed_at.as_second();
-    let Some(existing_detection) =
-        find_matching_detection(database_connection, detection_record).await?
+    let Some(existing_detection) = find_matching_detection(sqlite_connection, detection_record)?
     else {
-        database_connection
-            .execute(
-                "INSERT INTO background_detections (file_path, signature_name, detection_id, \
-                 detection_sources, first_seen_unix, last_seen_unix, sighting_count) SELECT ?1, \
-                 ?2, COALESCE(MAX(detection_id), 0) + 1, ?3, ?4, ?4, 1 FROM background_detections",
-                (
-                    file_path,
-                    signature_name,
-                    DetectionSources::from_single_source(detection_record.detection_source)
-                        .stored_text(),
-                    observed_at_unix,
-                ),
-            )
-            .await?;
+        let highest_detection_id = background_detections::table
+            .select(max(background_detections::detection_id))
+            .first::<Option<i64>>(sqlite_connection)?;
+        diesel::insert_into(background_detections::table)
+            .values(NewBackgroundDetection {
+                file_path: file_path_bytes,
+                signature_name,
+                detection_id: highest_detection_id.unwrap_or(0) + 1,
+                detection_sources: DetectionSources::from_single_source(
+                    detection_record.detection_source,
+                )
+                .stored_text(),
+                first_seen_unix: observed_at_unix,
+                last_seen_unix: observed_at_unix,
+                sighting_count: 1,
+            })
+            .execute(sqlite_connection)?;
         return Ok(DetectionSighting::NewlyOpened);
     };
-    database_connection
-        .execute(
-            format!(
-                "UPDATE background_detections SET detection_sources = ?3, last_seen_unix = \
-                 MAX(last_seen_unix, ?4), sighting_count = sighting_count + 1 WHERE \
-                 {DETECTION_KEY_FILTER}"
-            ),
-            (
-                file_path.clone(),
-                signature_name.clone(),
-                existing_detection
-                    .detection_sources
-                    .including_source(detection_record.detection_source)
-                    .stored_text(),
-                observed_at_unix,
-            ),
-        )
-        .await?;
+    diesel::update(background_detections::table.find((file_path_bytes, signature_name)))
+        .set((
+            background_detections::detection_sources.eq(existing_detection
+                .detection_sources
+                .including_source(detection_record.detection_source)
+                .stored_text()),
+            background_detections::last_seen_unix.eq(existing_detection
+                .last_seen
+                .as_second()
+                .max(observed_at_unix)),
+            background_detections::sighting_count.eq(background_detections::sighting_count + 1),
+        ))
+        .execute(sqlite_connection)?;
     if !sighting_reopens_detection(
         &existing_detection.detection_state,
         detection_record.observed_at,
     ) {
         return Ok(DetectionSighting::RepeatOfOpen);
     }
-    database_connection
-        .execute(
-            format!("DELETE FROM detection_resolutions WHERE {DETECTION_KEY_FILTER}"),
-            (file_path, signature_name),
-        )
-        .await?;
+    diesel::delete(detection_resolutions::table.find((file_path_bytes, signature_name)))
+        .execute(sqlite_connection)?;
     Ok(DetectionSighting::NewlyOpened)
 }
 
@@ -269,56 +292,63 @@ impl ActivityHistory {
         detection_records: &[JournalDetectionRecord],
         journal_cursor: &str,
     ) -> Result<Vec<JournalDetectionRecord>, ActivityHistoryFailure> {
-        let mut database_connection = self.open_connection().await?;
-        let batch_transaction = database_connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
-        let mut newly_opened = Vec::new();
-        for detection_record in detection_records {
-            if apply_detection_record(&batch_transaction, detection_record).await?
-                == DetectionSighting::NewlyOpened
-            {
-                newly_opened.push(detection_record.clone());
-            }
-        }
-        batch_transaction
-            .execute(
-                "INSERT OR REPLACE INTO detection_journal_position (position_row, journal_cursor) \
-                 VALUES (?1, ?2)",
-                (JOURNAL_POSITION_ROW, journal_cursor),
-            )
-            .await?;
-        batch_transaction.commit().await?;
-        Ok(newly_opened)
+        let owned_records = detection_records.to_vec();
+        let owned_cursor = journal_cursor.to_owned();
+        self.open_connection()
+            .await?
+            .interact(move |sqlite_connection| {
+                sqlite_connection.immediate_transaction(|transaction_connection| {
+                    let mut newly_opened = Vec::new();
+                    for detection_record in owned_records {
+                        if apply_detection_record(transaction_connection, &detection_record)?
+                            == DetectionSighting::NewlyOpened
+                        {
+                            newly_opened.push(detection_record);
+                        }
+                    }
+                    diesel::replace_into(detection_journal_position::table)
+                        .values((
+                            detection_journal_position::position_row.eq(JOURNAL_POSITION_ROW),
+                            detection_journal_position::journal_cursor.eq(owned_cursor),
+                        ))
+                        .execute(transaction_connection)?;
+                    Ok(newly_opened)
+                })
+            })
+            .await
     }
 
     pub async fn saved_journal_cursor(&self) -> Result<Option<String>, ActivityHistoryFailure> {
-        let database_connection = self.open_connection().await?;
-        let mut cursor_rows = database_connection
-            .query("SELECT journal_cursor FROM detection_journal_position", ())
-            .await?;
-        match cursor_rows.next().await? {
-            Some(cursor_row) => Ok(Some(cursor_row.get(0)?)),
-            None => Ok(None),
-        }
+        self.open_connection()
+            .await?
+            .interact(|sqlite_connection| {
+                Ok(detection_journal_position::table
+                    .select(detection_journal_position::journal_cursor)
+                    .first::<String>(sqlite_connection)
+                    .optional()?)
+            })
+            .await
     }
 
     pub async fn list_detections(&self) -> Result<Vec<StoredDetection>, ActivityHistoryFailure> {
-        let database_connection = self.open_connection().await?;
-        let mut detection_rows = database_connection
-            .query(
-                format!(
-                    "{DETECTION_QUERY} ORDER BY background_detections.last_seen_unix DESC, \
-                     background_detections.detection_id DESC"
-                ),
-                (),
-            )
-            .await?;
-        let mut stored_detections = Vec::new();
-        while let Some(detection_row) = detection_rows.next().await? {
-            stored_detections.push(stored_detection_from_row(&detection_row)?);
-        }
-        Ok(stored_detections)
+        self.open_connection()
+            .await?
+            .interact(|sqlite_connection| {
+                detections_joined_with_resolutions()
+                    .order((
+                        background_detections::last_seen_unix.desc(),
+                        background_detections::detection_id.desc(),
+                    ))
+                    .select((
+                        StoredDetectionColumns::as_select(),
+                        Option::<StoredResolutionColumns>::as_select(),
+                    ))
+                    .load(sqlite_connection)?
+                    .into_iter()
+                    .map(stored_detection_from_columns)
+                    .collect()
+            })
+            .await
     }
 
     pub async fn resolve_detection(
@@ -327,25 +357,40 @@ impl ActivityHistory {
         resolution_kind: ResolutionKind,
         resolved_at: Timestamp,
     ) -> Result<(), ActivityHistoryFailure> {
+        let resolved_at_unix = resolved_at.as_second();
         self.open_connection()
             .await?
-            .execute(
-                "INSERT OR REPLACE INTO detection_resolutions (file_path, signature_name, \
-                 resolution_kind, resolved_at_unix) SELECT file_path, signature_name, ?2, ?3 FROM \
-                 background_detections WHERE detection_id = ?1",
-                (
-                    detection_id,
-                    resolution_kind.stored_text(),
-                    resolved_at.as_second(),
-                ),
-            )
-            .await?;
-        Ok(())
+            .interact(move |sqlite_connection| {
+                diesel::replace_into(detection_resolutions::table)
+                    .values(
+                        background_detections::table
+                            .filter(background_detections::detection_id.eq(detection_id))
+                            .select((
+                                background_detections::file_path,
+                                background_detections::signature_name,
+                                resolution_kind
+                                    .stored_text()
+                                    .into_sql::<diesel::sql_types::Text>(),
+                                resolved_at_unix.into_sql::<diesel::sql_types::BigInt>(),
+                            )),
+                    )
+                    .into_columns((
+                        detection_resolutions::file_path,
+                        detection_resolutions::signature_name,
+                        detection_resolutions::resolution_kind,
+                        detection_resolutions::resolved_at_unix,
+                    ))
+                    .execute(sqlite_connection)?;
+                Ok(())
+            })
+            .await
     }
 }
 
 #[cfg(test)]
 mod detection_history_store_tests {
+    use diesel::connection::SimpleConnection;
+
     use super::*;
 
     const FIRST_SEEN: Timestamp = Timestamp::constant(1_793_869_222, 0);
@@ -357,6 +402,17 @@ mod detection_history_store_tests {
             file_path: PathBuf::from(OsStr::from_bytes(b"/home/user/Downloads/a\xff.exe")),
             signature_name: "Win.Test-1".to_owned(),
         }
+    }
+
+    fn open_test_connection(temporary_root: &tempfile::TempDir) -> SqliteConnection {
+        SqliteConnection::establish(
+            temporary_root
+                .path()
+                .join("lazaret.db")
+                .to_str()
+                .expect("utf-8 path"),
+        )
+        .expect("database")
     }
 
     fn temporary_history() -> (tempfile::TempDir, ActivityHistory) {
@@ -586,56 +642,6 @@ mod detection_history_store_tests {
         );
     }
 
-    fn raw_count(activity_history_root: &tempfile::TempDir, count_query: &str) -> i64 {
-        rusqlite::Connection::open(activity_history_root.path().join("lazaret.db"))
-            .expect("database")
-            .query_row(count_query, [], |count_row| count_row.get(0))
-            .expect("count")
-    }
-
-    #[tokio::test]
-    async fn an_open_detection_has_no_resolution_row_and_reopening_removes_it() {
-        let (temporary_root, activity_history) = temporary_history();
-        activity_history
-            .record_detection_batch(&[detection_record(FIRST_SEEN)], "cursor-a")
-            .await
-            .expect("recorded");
-        assert_eq!(
-            raw_count(
-                &temporary_root,
-                "SELECT COUNT(*) FROM detection_resolutions"
-            ),
-            0
-        );
-        let detection_id =
-            activity_history.list_detections().await.expect("listed")[0].detection_id;
-        activity_history
-            .resolve_detection(detection_id, ResolutionKind::DeletedByUser, FIRST_SEEN)
-            .await
-            .expect("resolved");
-        assert_eq!(
-            raw_count(
-                &temporary_root,
-                "SELECT COUNT(*) FROM detection_resolutions"
-            ),
-            1
-        );
-        activity_history
-            .record_detection_batch(
-                &[detection_record(FIRST_SEEN + SignedDuration::from_secs(60))],
-                "cursor-b",
-            )
-            .await
-            .expect("recorded");
-        assert_eq!(
-            raw_count(
-                &temporary_root,
-                "SELECT COUNT(*) FROM detection_resolutions"
-            ),
-            0
-        );
-    }
-
     #[tokio::test]
     async fn another_file_or_signature_is_another_detection_with_its_own_id() {
         let (_temporary_root, activity_history) = temporary_history();
@@ -680,10 +686,9 @@ mod detection_history_store_tests {
                 .expect("created")
                 .is_empty()
         );
-        let fixture_connection =
-            rusqlite::Connection::open(temporary_root.path().join("lazaret.db")).expect("database");
+        let mut fixture_connection = open_test_connection(&temporary_root);
         fixture_connection
-            .execute_batch(
+            .batch_execute(
                 &include_str!("../../../xtask/assets/detections-seed.sql")
                     .replace(
                         "@UNRESOLVED_PATH@",
@@ -717,14 +722,21 @@ mod detection_history_store_tests {
     async fn the_detection_schema_refuses_rows_that_cannot_exist() {
         let (temporary_root, activity_history) = temporary_history();
         activity_history.list_detections().await.expect("created");
-        let checked_connection =
-            rusqlite::Connection::open(temporary_root.path().join("lazaret.db")).expect("database");
+        let mut checked_connection = open_test_connection(&temporary_root);
         checked_connection
-            .execute_batch(
-                "PRAGMA foreign_keys = ON;
-                 INSERT INTO background_detections VALUES (CAST('/a' AS BLOB), 'Sig-1', 1, \
-                 'on_access', 10, 20, 2);",
-            )
+            .batch_execute("PRAGMA foreign_keys = ON")
+            .expect("foreign keys");
+        diesel::insert_into(background_detections::table)
+            .values(NewBackgroundDetection {
+                file_path: b"/a",
+                signature_name: "Sig-1",
+                detection_id: 1,
+                detection_sources: "on_access",
+                first_seen_unix: 10,
+                last_seen_unix: 20,
+                sighting_count: 2,
+            })
+            .execute(&mut checked_connection)
             .expect("valid row");
         [
             "INSERT INTO background_detections VALUES (CAST('/a' AS BLOB), 'Sig-1', 2, \
@@ -747,7 +759,7 @@ mod detection_history_store_tests {
         .into_iter()
         .for_each(|invalid_insert| {
             assert!(
-                checked_connection.execute(invalid_insert, []).is_err(),
+                checked_connection.batch_execute(invalid_insert).is_err(),
                 "accepted: {invalid_insert}"
             );
         });

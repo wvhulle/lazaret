@@ -1,10 +1,25 @@
-use std::{fs, path::PathBuf, time::Duration};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use diesel::{
+    BoolExpressionMethods, Connection, ConnectionError, ExpressionMethods, JoinOnDsl,
+    NullableExpressionMethods, OptionalExtension, QueryDsl, Queryable, RunQueryDsl, Selectable,
+    SelectableHelper, SqliteConnection, TextExpressionMethods, connection::SimpleConnection,
+    dsl::exists, sqlite::Sqlite,
+};
 
-use crate::vm_journeys::harness::system_commands::{holds_within, poll_until};
+use crate::{
+    database_schema::{
+        activity_entries, background_detections, detection_resolutions, quarantine,
+        quarantine_signatures, submissions, trusted_contents,
+    },
+    vm_journeys::harness::system_commands::{holds_within, poll_until},
+};
 
-const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
+const BUSY_TIMEOUT_MILLIS: u64 = 10_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SubmissionService {
@@ -58,11 +73,65 @@ pub struct StoredDetection {
     pub resolution_kind: String,
 }
 
+#[derive(Queryable, Selectable)]
+#[diesel(table_name = background_detections, check_for_backend(Sqlite))]
+struct ResolvedDetectionRecord {
+    signature_name: String,
+    detection_sources: String,
+    #[diesel(select_expression = detection_resolutions::resolution_kind.nullable())]
+    #[diesel(select_expression_type = diesel::dsl::Nullable<detection_resolutions::resolution_kind>)]
+    resolution_kind: Option<String>,
+}
+
+impl From<ResolvedDetectionRecord> for StoredDetection {
+    fn from(resolved_record: ResolvedDetectionRecord) -> Self {
+        Self {
+            signature_name: resolved_record.signature_name,
+            detection_sources: resolved_record.detection_sources,
+            resolution_kind: resolved_record.resolution_kind.unwrap_or_default(),
+        }
+    }
+}
+
+#[derive(Queryable, Selectable)]
+#[diesel(table_name = quarantine, check_for_backend(Sqlite))]
+struct QuarantinedSignatureRecord {
+    original_path: Vec<u8>,
+    #[diesel(select_expression = quarantine_signatures::signature_name)]
+    signature_name: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum DatabaseReadFailure {
+    #[error("opening the database failed: {0}")]
+    ConnectionRefused(#[from] ConnectionError),
+    #[error("querying the database failed: {0}")]
+    QueryFailed(#[from] diesel::result::Error),
+}
+
+type DatabaseRead<Value> = Result<Value, DatabaseReadFailure>;
+
 pub struct LazaretDatabase {
     database_path: PathBuf,
 }
 
-fn read_outcome<Read>(read_description: &str, read_result: rusqlite::Result<Read>) -> Read {
+fn read_only_uri(database_path: &Path) -> String {
+    let escaped_path = database_path
+        .to_string_lossy()
+        .replace('%', "%25")
+        .replace('?', "%3f")
+        .replace('#', "%23");
+    format!("file:{escaped_path}?mode=ro")
+}
+
+fn contains_byte_fragment(haystack_bytes: &[u8], fragment_bytes: &[u8]) -> bool {
+    fragment_bytes.is_empty()
+        || haystack_bytes
+            .windows(fragment_bytes.len())
+            .any(|candidate_window| candidate_window == fragment_bytes)
+}
+
+fn read_outcome<Value>(read_description: &str, read_result: DatabaseRead<Value>) -> Value {
     read_result.unwrap_or_else(|read_failure| {
         panic!("reading {read_description} from the Lazaret database failed: {read_failure}")
     })
@@ -75,24 +144,25 @@ impl LazaretDatabase {
         }
     }
 
-    fn read_connection(&self) -> rusqlite::Result<Connection> {
-        let database_connection = Connection::open_with_flags(
-            &self.database_path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        database_connection.busy_timeout(BUSY_TIMEOUT)?;
+    fn read_connection(&self) -> DatabaseRead<SqliteConnection> {
+        let mut database_connection =
+            SqliteConnection::establish(&read_only_uri(&self.database_path))?;
+        database_connection
+            .batch_execute(&format!("PRAGMA busy_timeout = {BUSY_TIMEOUT_MILLIS};"))?;
         Ok(database_connection)
     }
 
-    fn signature_row(&self, path_fragment: &str) -> rusqlite::Result<Option<String>> {
-        self.read_connection()?
-            .query_row(
-                "SELECT signature_name FROM quarantine JOIN quarantine_signatures USING \
-                 (entry_id) WHERE instr(CAST(original_path AS TEXT), ?1) > 0",
-                params![path_fragment],
-                |signature_row| signature_row.get(0),
-            )
-            .optional()
+    fn signature_row(&self, path_fragment: &str) -> DatabaseRead<Option<String>> {
+        let quarantined_records = quarantine::table
+            .inner_join(quarantine_signatures::table)
+            .select(QuarantinedSignatureRecord::as_select())
+            .load(&mut self.read_connection()?)?;
+        Ok(quarantined_records
+            .into_iter()
+            .find(|quarantined_record| {
+                contains_byte_fragment(&quarantined_record.original_path, path_fragment.as_bytes())
+            })
+            .map(|quarantined_record| quarantined_record.signature_name))
     }
 
     pub fn quarantined_signature(&self, path_fragment: &str) -> Option<String> {
@@ -107,46 +177,41 @@ impl LazaretDatabase {
         )
     }
 
-    fn entry_count_row(&self) -> rusqlite::Result<i64> {
-        self.read_connection()?
-            .query_row("SELECT COUNT(*) FROM quarantine", [], |count_row| {
-                count_row.get(0)
-            })
+    fn entry_count_row(&self) -> DatabaseRead<i64> {
+        Ok(quarantine::table
+            .count()
+            .get_result(&mut self.read_connection()?)?)
     }
 
     pub fn quarantine_entry_count(&self) -> i64 {
         read_outcome("the quarantine entry count", self.entry_count_row())
     }
 
-    fn original_path_rows(&self) -> rusqlite::Result<Vec<Vec<u8>>> {
-        let database_connection = self.read_connection()?;
-        let mut path_statement =
-            database_connection.prepare("SELECT original_path FROM quarantine")?;
-        path_statement
-            .query_map([], |path_row| path_row.get(0))?
-            .collect()
+    fn original_path_rows(&self) -> DatabaseRead<Vec<Vec<u8>>> {
+        Ok(quarantine::table
+            .select(quarantine::original_path)
+            .load(&mut self.read_connection()?)?)
     }
 
     pub fn quarantined_original_paths(&self) -> Vec<Vec<u8>> {
         read_outcome("the quarantined original paths", self.original_path_rows())
     }
 
-    fn detection_row(&self, file_path: &str) -> rusqlite::Result<Option<StoredDetection>> {
-        self.read_connection()?
-            .query_row(
-                "SELECT signature_name, detection_sources, COALESCE(resolution_kind, '') FROM \
-                 background_detections LEFT JOIN detection_resolutions USING (file_path, \
-                 signature_name) WHERE CAST(file_path AS TEXT) = ?1",
-                params![file_path],
-                |detection_row| {
-                    Ok(StoredDetection {
-                        signature_name: detection_row.get(0)?,
-                        detection_sources: detection_row.get(1)?,
-                        resolution_kind: detection_row.get(2)?,
-                    })
-                },
+    fn detection_row(&self, file_path: &str) -> DatabaseRead<Option<StoredDetection>> {
+        let resolved_record = background_detections::table
+            .left_join(
+                detection_resolutions::table.on(detection_resolutions::file_path
+                    .eq(background_detections::file_path)
+                    .and(
+                        detection_resolutions::signature_name
+                            .eq(background_detections::signature_name),
+                    )),
             )
-            .optional()
+            .filter(background_detections::file_path.eq(file_path.as_bytes()))
+            .select(ResolvedDetectionRecord::as_select())
+            .first(&mut self.read_connection()?)
+            .optional()?;
+        Ok(resolved_record.map(StoredDetection::from))
     }
 
     pub fn stored_detection(&self, file_path: &str) -> Option<StoredDetection> {
@@ -164,19 +229,16 @@ impl LazaretDatabase {
     fn submission_status_row(
         &self,
         submission_key: &SubmissionKey<'_>,
-    ) -> rusqlite::Result<Option<String>> {
-        self.read_connection()?
-            .query_row(
-                "SELECT submission_status FROM submissions WHERE content_sha256 = ?1 AND \
-                 submission_service = ?2 AND submission_kind = ?3",
-                params![
-                    submission_key.content_sha256,
-                    submission_key.submission_service.stored_text(),
-                    submission_key.submission_kind.stored_text()
-                ],
-                |status_row| status_row.get(0),
+    ) -> DatabaseRead<Option<String>> {
+        Ok(submissions::table
+            .filter(submissions::content_sha256.eq(submission_key.content_sha256))
+            .filter(
+                submissions::submission_service.eq(submission_key.submission_service.stored_text()),
             )
-            .optional()
+            .filter(submissions::submission_kind.eq(submission_key.submission_kind.stored_text()))
+            .select(submissions::submission_status)
+            .first(&mut self.read_connection()?)
+            .optional()?)
     }
 
     pub fn submission_status(&self, submission_key: &SubmissionKey<'_>) -> Option<String> {
@@ -206,50 +268,39 @@ impl LazaretDatabase {
         );
     }
 
-    fn trusted_count_row(&self, content_sha256: &str) -> rusqlite::Result<i64> {
-        self.read_connection()?.query_row(
-            "SELECT COUNT(*) FROM trusted_contents WHERE content_sha256 = ?1",
-            params![content_sha256],
-            |count_row| count_row.get(0),
-        )
+    fn trusted_content_row(&self, content_sha256: &str) -> DatabaseRead<bool> {
+        Ok(diesel::select(exists(
+            trusted_contents::table.filter(trusted_contents::content_sha256.eq(content_sha256)),
+        ))
+        .get_result(&mut self.read_connection()?)?)
     }
 
     pub fn is_trusted_content(&self, content_sha256: &str) -> bool {
         read_outcome(
             "the trusted contents",
-            self.trusted_count_row(content_sha256),
-        ) > 0
+            self.trusted_content_row(content_sha256),
+        )
     }
 
-    fn update_status_rows(&self) -> rusqlite::Result<Vec<String>> {
-        let database_connection = self.read_connection()?;
-        let mut status_statement = database_connection.prepare(
-            "SELECT activity_status FROM activity_entries WHERE activity_status LIKE 'update_%'",
-        )?;
-        status_statement
-            .query_map([], |status_row| status_row.get(0))?
-            .collect()
+    fn update_status_rows(&self) -> DatabaseRead<Vec<String>> {
+        Ok(activity_entries::table
+            .filter(activity_entries::activity_status.like("update_%"))
+            .select(activity_entries::activity_status)
+            .load(&mut self.read_connection()?)?)
     }
 
     pub fn update_activity_statuses(&self) -> Vec<String> {
         read_outcome("the update activity statuses", self.update_status_rows())
     }
 
-    fn activity_output_rows(&self) -> rusqlite::Result<Vec<Option<String>>> {
-        let database_connection = self.read_connection()?;
-        let mut output_statement =
-            database_connection.prepare("SELECT activity_output FROM activity_entries")?;
-        output_statement
-            .query_map([], |output_row| output_row.get(0))?
-            .collect()
+    fn activity_output_rows(&self) -> DatabaseRead<Vec<String>> {
+        Ok(activity_entries::table
+            .select(activity_entries::activity_output)
+            .load(&mut self.read_connection()?)?)
     }
 
     pub fn activity_outputs(&self) -> String {
-        read_outcome("the activity outputs", self.activity_output_rows())
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join("\n")
+        read_outcome("the activity outputs", self.activity_output_rows()).join("\n")
     }
 
     pub fn raw_file_contents(&self) -> Vec<u8> {

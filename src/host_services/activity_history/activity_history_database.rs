@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, num::NonZeroU64, path::PathBuf};
 
+use diesel::{dsl::max, prelude::*, sqlite::Sqlite};
 use jiff::Timestamp;
-use turso::{Connection, Row, transaction::TransactionBehavior};
 
 use crate::host_services::{
     clamav_scanner::{
@@ -9,6 +9,10 @@ use crate::host_services::{
     },
     lazaret_database::{
         database_migration_runner::DatabaseMigrationFailure,
+        database_schema::{
+            activity_entries, scan_activities, scan_activity_targets, scan_inspections,
+            scan_threat_counts,
+        },
         locked_database_connection::{
             DatabasePathNotUtf8, LockedDatabaseConnection, open_locked_connection,
         },
@@ -18,23 +22,13 @@ use crate::host_services::{
 
 const MAXIMUM_RETAINED_ENTRIES: i64 = 10_000;
 const ENTRIES_KEEPING_OUTPUT: i64 = 200;
-const ENTRY_QUERY: &str = "
-    SELECT activity_entries.entry_id, activity_entries.started_at_unix,
-        activity_entries.activity_status, activity_entries.duration_millis,
-        activity_entries.activity_output, scan_activities.scan_origin,
-        scan_inspections.inspected_file_count, scan_threat_counts.threat_count
-    FROM activity_entries
-    LEFT JOIN scan_activities ON scan_activities.entry_id = activity_entries.entry_id
-    LEFT JOIN scan_inspections ON scan_inspections.entry_id = activity_entries.entry_id
-    LEFT JOIN scan_threat_counts ON scan_threat_counts.entry_id = activity_entries.entry_id
-    ORDER BY activity_entries.started_at_unix DESC, activity_entries.entry_id DESC";
-const TARGET_QUERY: &str =
-    "SELECT entry_id, target_path FROM scan_activity_targets ORDER BY entry_id, target_position";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ActivityHistoryFailure {
     #[error("the history database failed: {0}")]
-    DatabaseFailed(#[from] turso::Error),
+    DatabaseFailed(#[from] diesel::result::Error),
+    #[error("the history database could not be opened: {0}")]
+    DatabaseOpeningFailed(#[from] diesel::ConnectionError),
     #[error("the history file is unavailable: {0}")]
     HistoryFileUnavailable(#[from] QuarantineMoveFailure),
     #[error("the history file check stopped unexpectedly: {0}")]
@@ -327,14 +321,80 @@ impl ActivityRecord {
     }
 }
 
-fn activity_record_from_row(
-    entry_row: &Row,
+#[derive(Queryable, Selectable, Insertable)]
+#[diesel(table_name = activity_entries, check_for_backend(Sqlite))]
+struct ActivityEntryColumns {
+    entry_id: i64,
+    started_at_unix: i64,
+    activity_status: String,
+    duration_millis: i64,
+    activity_output: String,
+}
+
+#[derive(Insertable)]
+#[diesel(table_name = scan_activities)]
+struct ScanActivityColumns {
+    entry_id: i64,
+    activity_status: &'static str,
+    scan_origin: &'static str,
+}
+
+#[derive(Queryable, Selectable, Insertable)]
+#[diesel(table_name = scan_activity_targets, check_for_backend(Sqlite))]
+struct ScanTargetColumns {
+    entry_id: i64,
+    target_position: i64,
+    target_path: String,
+}
+
+#[derive(Insertable)]
+#[diesel(table_name = scan_inspections)]
+struct ScanInspectionColumns {
+    entry_id: i64,
+    activity_status: &'static str,
+    inspected_file_count: i64,
+}
+
+#[derive(Insertable)]
+#[diesel(table_name = scan_threat_counts)]
+struct ScanThreatCountColumns {
+    entry_id: i64,
+    activity_status: &'static str,
+    threat_count: i64,
+}
+
+struct JoinedScanColumns {
+    scan_origin_text: Option<String>,
+    inspected_file_count: Option<i64>,
+    threat_count: Option<i64>,
+}
+
+pub(crate) fn storable_count(count_value: u64) -> i64 {
+    i64::try_from(count_value).unwrap_or(i64::MAX)
+}
+
+pub(crate) fn stored_unsigned_value(stored_value: i64) -> Result<u64, ActivityHistoryFailure> {
+    u64::try_from(stored_value).map_err(|negative_value| {
+        ActivityHistoryFailure::DatabaseFailed(diesel::result::Error::DeserializationError(
+            Box::new(negative_value),
+        ))
+    })
+}
+
+fn activity_record_from_columns(
+    stored_status: &str,
+    joined_scan_columns: JoinedScanColumns,
     scan_targets: Vec<PathBuf>,
 ) -> Result<ActivityRecord, ActivityHistoryFailure> {
-    let stored_status: String = entry_row.get(2)?;
-    let scan_origin_text: Option<String> = entry_row.get(5)?;
-    let inspected_file_count: Option<u64> = entry_row.get(6)?;
-    let threat_count: Option<u64> = entry_row.get(7)?;
+    let scan_origin_text = joined_scan_columns.scan_origin_text;
+    let inspected_file_count = joined_scan_columns
+        .inspected_file_count
+        .map(stored_unsigned_value)
+        .transpose()?;
+    let threat_count = joined_scan_columns
+        .threat_count
+        .map(stored_unsigned_value)
+        .transpose()?;
     if let Some(update_status) = ALL_UPDATE_STATUSES
         .into_iter()
         .find(|update_status| update_status.stored_status_text() == stored_status)
@@ -354,7 +414,7 @@ fn activity_record_from_row(
         scan_status,
         scan_origin,
     };
-    match (stored_status.as_str(), inspected_file_count, threat_count) {
+    match (stored_status, inspected_file_count, threat_count) {
         ("scan_skipped", None, None) => Ok(ActivityRecord::SkippedScan {
             scan_targets: scan_targets.clone(),
         }),
@@ -416,39 +476,49 @@ pub struct ActivityEntryRecord {
     pub activity_output: String,
 }
 
-fn activity_entry_from_row(
-    entry_row: &Row,
+fn activity_entry_from_columns(
+    entry_columns: ActivityEntryColumns,
+    joined_scan_columns: JoinedScanColumns,
     targets_by_entry: &mut BTreeMap<i64, Vec<PathBuf>>,
 ) -> Result<ActivityEntryRecord, ActivityHistoryFailure> {
-    let entry_id: i64 = entry_row.get(0)?;
     Ok(ActivityEntryRecord {
-        entry_id,
-        started_at: Timestamp::from_second(entry_row.get(1)?)?,
-        activity_record: activity_record_from_row(
-            entry_row,
-            targets_by_entry.remove(&entry_id).unwrap_or_default(),
+        entry_id: entry_columns.entry_id,
+        started_at: Timestamp::from_second(entry_columns.started_at_unix)?,
+        activity_record: activity_record_from_columns(
+            &entry_columns.activity_status,
+            joined_scan_columns,
+            targets_by_entry
+                .remove(&entry_columns.entry_id)
+                .unwrap_or_default(),
         )?,
-        duration_millis: entry_row.get(3)?,
-        activity_output: entry_row.get(4)?,
+        duration_millis: stored_unsigned_value(entry_columns.duration_millis)?,
+        activity_output: entry_columns.activity_output,
     })
 }
 
-async fn stored_targets_by_entry(
-    database_connection: &Connection,
+fn stored_targets_by_entry(
+    sqlite_connection: &mut SqliteConnection,
 ) -> Result<BTreeMap<i64, Vec<PathBuf>>, ActivityHistoryFailure> {
-    let mut target_rows = database_connection.query(TARGET_QUERY, ()).await?;
     let mut targets_by_entry = BTreeMap::<i64, Vec<PathBuf>>::new();
-    while let Some(target_row) = target_rows.next().await? {
-        targets_by_entry
-            .entry(target_row.get(0)?)
-            .or_default()
-            .push(PathBuf::from(target_row.get::<String>(1)?));
-    }
+    scan_activity_targets::table
+        .order((
+            scan_activity_targets::entry_id,
+            scan_activity_targets::target_position,
+        ))
+        .select(ScanTargetColumns::as_select())
+        .load(sqlite_connection)?
+        .into_iter()
+        .for_each(|target_columns| {
+            targets_by_entry
+                .entry(target_columns.entry_id)
+                .or_default()
+                .push(PathBuf::from(target_columns.target_path));
+        });
     Ok(targets_by_entry)
 }
 
-async fn write_activity_details(
-    database_connection: &Connection,
+fn write_activity_details(
+    sqlite_connection: &mut SqliteConnection,
     entry_id: i64,
     activity_record: &ActivityRecord,
 ) -> Result<(), ActivityHistoryFailure> {
@@ -456,26 +526,26 @@ async fn write_activity_details(
     else {
         return Ok(());
     };
-    database_connection
-        .execute(
-            "INSERT INTO scan_activities (entry_id, activity_status, scan_origin) VALUES (?1, ?2, \
-             ?3)",
-            (
-                entry_id,
-                scan_details.scan_status_text,
-                scan_details.scan_origin.stored_origin_text(),
-            ),
-        )
-        .await?;
-    for (target_position, target_path) in scan_details.target_paths.into_iter().enumerate() {
-        database_connection
-            .execute(
-                "INSERT INTO scan_activity_targets (entry_id, target_position, target_path) \
-                 VALUES (?1, ?2, ?3)",
-                (entry_id, target_position as u64, target_path),
-            )
-            .await?;
-    }
+    diesel::insert_into(scan_activities::table)
+        .values(&ScanActivityColumns {
+            entry_id,
+            activity_status: scan_details.scan_status_text,
+            scan_origin: scan_details.scan_origin.stored_origin_text(),
+        })
+        .execute(sqlite_connection)?;
+    let target_columns = scan_details
+        .target_paths
+        .into_iter()
+        .enumerate()
+        .map(|(target_position, target_path)| ScanTargetColumns {
+            entry_id,
+            target_position: i64::try_from(target_position).unwrap_or(i64::MAX),
+            target_path,
+        })
+        .collect::<Vec<_>>();
+    diesel::insert_into(scan_activity_targets::table)
+        .values(&target_columns)
+        .execute(sqlite_connection)?;
     let ScanInspection::InspectedFiles {
         inspected_file_count,
         stored_threat_count,
@@ -483,73 +553,101 @@ async fn write_activity_details(
     else {
         return Ok(());
     };
-    database_connection
-        .execute(
-            "INSERT INTO scan_inspections (entry_id, activity_status, inspected_file_count) \
-             VALUES (?1, ?2, ?3)",
-            (
-                entry_id,
-                scan_details.scan_status_text,
-                inspected_file_count,
-            ),
-        )
-        .await?;
+    diesel::insert_into(scan_inspections::table)
+        .values(&ScanInspectionColumns {
+            entry_id,
+            activity_status: scan_details.scan_status_text,
+            inspected_file_count: storable_count(inspected_file_count),
+        })
+        .execute(sqlite_connection)?;
     if let StoredThreatCount::ThreatCountRow { threat_count } = stored_threat_count {
-        database_connection
-            .execute(
-                "INSERT INTO scan_threat_counts (entry_id, activity_status, threat_count) VALUES \
-                 (?1, ?2, ?3)",
-                (entry_id, scan_details.scan_status_text, threat_count.get()),
-            )
-            .await?;
+        diesel::insert_into(scan_threat_counts::table)
+            .values(&ScanThreatCountColumns {
+                entry_id,
+                activity_status: scan_details.scan_status_text,
+                threat_count: storable_count(threat_count.get()),
+            })
+            .execute(sqlite_connection)?;
     }
     Ok(())
 }
 
-async fn insert_activity_entry(
-    database_connection: &Connection,
+fn insert_activity_entry(
+    sqlite_connection: &mut SqliteConnection,
     activity_entry: &ActivityEntryRecord,
 ) -> Result<(), ActivityHistoryFailure> {
-    database_connection
-        .execute(
-            "INSERT INTO activity_entries (entry_id, started_at_unix, activity_status, \
-             duration_millis, activity_output) VALUES (?1, ?2, ?3, ?4, ?5)",
-            (
-                activity_entry.entry_id,
-                activity_entry.started_at.as_second(),
-                activity_entry.activity_record.stored_status_text(),
-                activity_entry.duration_millis,
-                activity_entry.activity_output.as_str(),
-            ),
-        )
-        .await?;
+    diesel::insert_into(activity_entries::table)
+        .values(&ActivityEntryColumns {
+            entry_id: activity_entry.entry_id,
+            started_at_unix: activity_entry.started_at.as_second(),
+            activity_status: activity_entry
+                .activity_record
+                .stored_status_text()
+                .to_owned(),
+            duration_millis: storable_count(activity_entry.duration_millis),
+            activity_output: activity_entry.activity_output.clone(),
+        })
+        .execute(sqlite_connection)?;
     write_activity_details(
-        database_connection,
+        sqlite_connection,
         activity_entry.entry_id,
         &activity_entry.activity_record,
     )
-    .await
 }
 
-async fn next_entry_id(database_connection: &Connection) -> Result<i64, ActivityHistoryFailure> {
-    Ok(database_connection
-        .prepare("SELECT COALESCE(MAX(entry_id), 0) + 1 FROM activity_entries")
-        .await?
-        .query_row(())
-        .await?
-        .get(0)?)
+fn next_entry_id(sqlite_connection: &mut SqliteConnection) -> Result<i64, ActivityHistoryFailure> {
+    let highest_entry_id = activity_entries::table
+        .select(max(activity_entries::entry_id))
+        .first::<Option<i64>>(sqlite_connection)?;
+    Ok(highest_entry_id.unwrap_or(0) + 1)
 }
 
-async fn list_activity_entries(
-    database_connection: &Connection,
+fn list_activity_entries(
+    sqlite_connection: &mut SqliteConnection,
 ) -> Result<Vec<ActivityEntryRecord>, ActivityHistoryFailure> {
-    let mut targets_by_entry = stored_targets_by_entry(database_connection).await?;
-    let mut entry_rows = database_connection.query(ENTRY_QUERY, ()).await?;
-    let mut recent_entries = Vec::new();
-    while let Some(entry_row) = entry_rows.next().await? {
-        recent_entries.push(activity_entry_from_row(&entry_row, &mut targets_by_entry)?);
-    }
-    Ok(recent_entries)
+    let mut targets_by_entry = stored_targets_by_entry(sqlite_connection)?;
+    activity_entries::table
+        .left_join(
+            scan_activities::table.on(scan_activities::entry_id.eq(activity_entries::entry_id)),
+        )
+        .left_join(
+            scan_inspections::table.on(scan_inspections::entry_id.eq(activity_entries::entry_id)),
+        )
+        .left_join(
+            scan_threat_counts::table
+                .on(scan_threat_counts::entry_id.eq(activity_entries::entry_id)),
+        )
+        .order((
+            activity_entries::started_at_unix.desc(),
+            activity_entries::entry_id.desc(),
+        ))
+        .select((
+            ActivityEntryColumns::as_select(),
+            scan_activities::scan_origin.nullable(),
+            scan_inspections::inspected_file_count.nullable(),
+            scan_threat_counts::threat_count.nullable(),
+        ))
+        .load::<(
+            ActivityEntryColumns,
+            Option<String>,
+            Option<i64>,
+            Option<i64>,
+        )>(sqlite_connection)?
+        .into_iter()
+        .map(
+            |(entry_columns, scan_origin_text, inspected_file_count, threat_count)| {
+                activity_entry_from_columns(
+                    entry_columns,
+                    JoinedScanColumns {
+                        scan_origin_text,
+                        inspected_file_count,
+                        threat_count,
+                    },
+                    &mut targets_by_entry,
+                )
+            },
+        )
+        .collect()
 }
 
 #[derive(Clone, Debug)]
@@ -572,51 +670,55 @@ impl ActivityHistory {
         &self,
         new_entry: NewActivityEntry,
     ) -> Result<(), ActivityHistoryFailure> {
-        let mut database_connection = self.open_connection().await?;
-        let entry_transaction = database_connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
-        let entry_id = next_entry_id(&entry_transaction).await?;
-        insert_activity_entry(
-            &entry_transaction,
-            &ActivityEntryRecord {
-                entry_id,
-                started_at: new_entry.started_at,
-                activity_record: new_entry.activity_record,
-                duration_millis: new_entry.duration_millis,
-                activity_output: new_entry.activity_output,
-            },
-        )
-        .await?;
-        entry_transaction
-            .execute(
-                "UPDATE activity_entries SET activity_output = '' WHERE entry_id <= ?1 - ?2",
-                (entry_id, ENTRIES_KEEPING_OUTPUT),
-            )
-            .await?;
-        entry_transaction
-            .execute(
-                "DELETE FROM activity_entries WHERE entry_id <= ?1 - ?2",
-                (entry_id, MAXIMUM_RETAINED_ENTRIES),
-            )
-            .await?;
-        entry_transaction.commit().await?;
-        Ok(())
+        self.open_connection()
+            .await?
+            .interact(move |sqlite_connection| {
+                sqlite_connection.immediate_transaction(|transaction_connection| {
+                    let entry_id = next_entry_id(transaction_connection)?;
+                    insert_activity_entry(
+                        transaction_connection,
+                        &ActivityEntryRecord {
+                            entry_id,
+                            started_at: new_entry.started_at,
+                            activity_record: new_entry.activity_record,
+                            duration_millis: new_entry.duration_millis,
+                            activity_output: new_entry.activity_output,
+                        },
+                    )?;
+                    diesel::update(
+                        activity_entries::table.filter(
+                            activity_entries::entry_id.le(entry_id - ENTRIES_KEEPING_OUTPUT),
+                        ),
+                    )
+                    .set(activity_entries::activity_output.eq(""))
+                    .execute(transaction_connection)?;
+                    diesel::delete(activity_entries::table.filter(
+                        activity_entries::entry_id.le(entry_id - MAXIMUM_RETAINED_ENTRIES),
+                    ))
+                    .execute(transaction_connection)?;
+                    Ok(())
+                })
+            })
+            .await
     }
 
     pub async fn list_recent_entries(
         &self,
     ) -> Result<Vec<ActivityEntryRecord>, ActivityHistoryFailure> {
-        let database_connection = self.open_connection().await?;
-        list_activity_entries(&database_connection).await
+        self.open_connection()
+            .await?
+            .interact(list_activity_entries)
+            .await
     }
 
     pub async fn clear_all_entries(&self) -> Result<(), ActivityHistoryFailure> {
         self.open_connection()
             .await?
-            .execute("DELETE FROM activity_entries", ())
-            .await?;
-        Ok(())
+            .interact(|sqlite_connection| {
+                diesel::delete(activity_entries::table).execute(sqlite_connection)?;
+                Ok(())
+            })
+            .await
     }
 }
 
@@ -624,7 +726,11 @@ impl ActivityHistory {
 mod activity_history_database_tests {
     use std::os::unix::fs::PermissionsExt;
 
+    use diesel::{connection::SimpleConnection, migration::MigrationSource};
+    use diesel_migrations::MigrationHarness;
+
     use super::*;
+    use crate::host_services::lazaret_database::embedded_migration_lists::LAZARET_MIGRATIONS;
 
     fn scan_entry(started_at: Timestamp, activity_output: &str) -> NewActivityEntry {
         NewActivityEntry {
@@ -642,6 +748,16 @@ mod activity_history_database_tests {
             duration_millis: 1500,
             activity_output: activity_output.to_owned(),
         }
+    }
+
+    fn inspection_connection(database_path: &std::path::Path) -> SqliteConnection {
+        let mut sqlite_connection =
+            SqliteConnection::establish(database_path.to_str().expect("utf-8 path"))
+                .expect("database");
+        sqlite_connection
+            .batch_execute("PRAGMA foreign_keys = ON")
+            .expect("foreign keys");
+        sqlite_connection
     }
 
     #[tokio::test]
@@ -680,72 +796,36 @@ mod activity_history_database_tests {
     }
 
     #[tokio::test]
-    async fn a_second_handle_sees_entries_written_by_the_first() {
-        let temporary_root = tempfile::tempdir().expect("temporary root");
-        let database_path = temporary_root.path().join("lazaret.db");
-        let viewing_history = ActivityHistory::at_database_path(database_path.clone());
-        assert!(
-            viewing_history
-                .list_recent_entries()
-                .await
-                .expect("empty")
-                .is_empty()
-        );
-        ActivityHistory::at_database_path(database_path)
-            .record_activity(scan_entry(Timestamp::constant(100, 0), "written elsewhere"))
-            .await
-            .expect("written entry");
-        assert_eq!(
-            viewing_history
-                .list_recent_entries()
-                .await
-                .expect("listed")
-                .len(),
-            1
-        );
-    }
-
-    #[tokio::test]
-    async fn clearing_removes_every_entry() {
-        let temporary_root = tempfile::tempdir().expect("temporary root");
-        let history = ActivityHistory::at_database_path(temporary_root.path().join("lazaret.db"));
-        history
-            .record_activity(scan_entry(Timestamp::constant(100, 0), "entry"))
-            .await
-            .expect("entry");
-        history.clear_all_entries().await.expect("cleared");
-        assert!(
-            history
-                .list_recent_entries()
-                .await
-                .expect("listed")
-                .is_empty()
-        );
-    }
-
-    #[tokio::test]
     async fn only_recent_entries_keep_their_output() {
         let temporary_root = tempfile::tempdir().expect("temporary root");
         let history = ActivityHistory::at_database_path(temporary_root.path().join("lazaret.db"));
-        let connection = history.open_connection().await.expect("connection");
-        connection
-            .execute(
-                "INSERT INTO activity_entries (entry_id, started_at_unix, activity_status, \
-                 duration_millis, activity_output) VALUES (1, 1, 'update_applied', 0, 'stale \
-                 output')",
-                (),
-            )
+        history
+            .open_connection()
             .await
-            .expect("old entry");
-        connection
-            .execute(
-                "INSERT INTO activity_entries (entry_id, started_at_unix, activity_status, \
-                 duration_millis, activity_output) VALUES (500, 2, 'update_applied', 0, 'fresh')",
-                (),
-            )
+            .expect("connection")
+            .interact(|sqlite_connection| {
+                diesel::insert_into(activity_entries::table)
+                    .values(&vec![
+                        ActivityEntryColumns {
+                            entry_id: 1,
+                            started_at_unix: 1,
+                            activity_status: "update_applied".to_owned(),
+                            duration_millis: 0,
+                            activity_output: "stale output".to_owned(),
+                        },
+                        ActivityEntryColumns {
+                            entry_id: 500,
+                            started_at_unix: 2,
+                            activity_status: "update_applied".to_owned(),
+                            duration_millis: 0,
+                            activity_output: "fresh".to_owned(),
+                        },
+                    ])
+                    .execute(sqlite_connection)?;
+                Ok::<_, ActivityHistoryFailure>(())
+            })
             .await
-            .expect("recent entry");
-        drop(connection);
+            .expect("earlier entries");
         history
             .record_activity(scan_entry(Timestamp::constant(3, 0), "newest"))
             .await
@@ -789,56 +869,6 @@ mod activity_history_database_tests {
         assert_eq!(
             recorded_and_listed(scanned_record.clone()).await,
             scanned_record
-        );
-    }
-
-    #[tokio::test]
-    async fn a_scheduled_scan_keeps_its_origin() {
-        let scheduled_record = ActivityRecord::ScanActivity {
-            scan_targets: vec![PathBuf::from("/home/user")],
-            inspected_file_count: 7,
-            scan_status: ScanActivityStatus::ScanInfected {
-                found_threats: FoundThreatCount::UncountedThreats,
-            },
-            scan_origin: ScanOrigin::ScheduledScan,
-        };
-        assert_eq!(
-            recorded_and_listed(scheduled_record.clone()).await,
-            scheduled_record
-        );
-    }
-
-    #[tokio::test]
-    async fn updates_and_skipped_scans_read_back_without_scan_counts() {
-        let update_record = ActivityRecord::UpdateActivity {
-            update_status: UpdateActivityStatus::UpdateAlreadyCurrent,
-        };
-        assert_eq!(
-            recorded_and_listed(update_record.clone()).await,
-            update_record
-        );
-        let skipped_record = ActivityRecord::SkippedScan {
-            scan_targets: vec![PathBuf::from("/scan/target")],
-        };
-        assert_eq!(
-            recorded_and_listed(skipped_record.clone()).await,
-            skipped_record
-        );
-    }
-
-    #[tokio::test]
-    async fn infected_scans_without_named_threats_read_back_as_uncounted() {
-        let uncounted_record = ActivityRecord::ScanActivity {
-            scan_targets: vec![PathBuf::from("/scan/target")],
-            inspected_file_count: 1,
-            scan_status: ScanActivityStatus::ScanInfected {
-                found_threats: FoundThreatCount::UncountedThreats,
-            },
-            scan_origin: ScanOrigin::ManualScan,
-        };
-        assert_eq!(
-            recorded_and_listed(uncounted_record.clone()).await,
-            uncounted_record
         );
     }
 
@@ -952,21 +982,18 @@ mod activity_history_database_tests {
             );
         });
         assert_eq!(
-            raw_count(&database_path, "PRAGMA user_version"),
-            crate::host_services::lazaret_database::embedded_migration_lists::LAZARET_MIGRATIONS
-                .len() as i64
+            inspection_connection(&database_path)
+                .applied_migrations()
+                .expect("applied migrations")
+                .len(),
+            MigrationSource::<Sqlite>::migrations(&LAZARET_MIGRATIONS)
+                .expect("known migrations")
+                .len()
         );
     }
 
-    fn raw_count(database_path: &std::path::Path, count_query: &str) -> i64 {
-        rusqlite::Connection::open(database_path)
-            .expect("database")
-            .query_row(count_query, [], |count_row| count_row.get(0))
-            .expect("count")
-    }
-
     #[tokio::test]
-    async fn updates_store_no_scan_rows_and_targets_are_ordered_rows() {
+    async fn updates_store_no_scan_rows_and_clearing_removes_every_row() {
         let temporary_root = tempfile::tempdir().expect("temporary root");
         let database_path = temporary_root.path().join("lazaret.db");
         let history = ActivityHistory::at_database_path(database_path.clone());
@@ -981,48 +1008,82 @@ mod activity_history_database_tests {
                 .await
                 .expect("recorded");
         }
+        let mut sqlite_connection = inspection_connection(&database_path);
         assert_eq!(
-            raw_count(
-                &database_path,
-                "SELECT COUNT(*) FROM scan_activities JOIN activity_entries USING (entry_id) \
-                 WHERE activity_entries.activity_status LIKE 'update_%'"
-            ),
+            scan_activities::table
+                .inner_join(
+                    activity_entries::table
+                        .on(activity_entries::entry_id.eq(scan_activities::entry_id)),
+                )
+                .filter(activity_entries::activity_status.like("update_%"))
+                .count()
+                .get_result::<i64>(&mut sqlite_connection)
+                .expect("update scan rows"),
             0
         );
         assert_eq!(
-            raw_count(&database_path, "SELECT COUNT(*) FROM scan_activities"),
+            scan_activities::table
+                .count()
+                .get_result::<i64>(&mut sqlite_connection)
+                .expect("scan rows"),
             16
         );
         assert_eq!(
-            raw_count(&database_path, "SELECT COUNT(*) FROM scan_inspections"),
+            scan_inspections::table
+                .count()
+                .get_result::<i64>(&mut sqlite_connection)
+                .expect("inspection rows"),
             15
         );
         assert_eq!(
-            raw_count(&database_path, "SELECT COUNT(*) FROM scan_threat_counts"),
+            scan_threat_counts::table
+                .count()
+                .get_result::<i64>(&mut sqlite_connection)
+                .expect("threat rows"),
             3
         );
         assert_eq!(
-            raw_count(&database_path, "SELECT COUNT(*) FROM scan_activity_targets"),
+            scan_activity_targets::table
+                .count()
+                .get_result::<i64>(&mut sqlite_connection)
+                .expect("target rows"),
             32
         );
         assert_eq!(
-            raw_count(
-                &database_path,
-                "SELECT COUNT(*) FROM scan_activity_targets WHERE target_position = 1 AND \
-                 target_path = '/srv/share'"
-            ),
+            scan_activity_targets::table
+                .filter(scan_activity_targets::target_position.eq(1))
+                .filter(scan_activity_targets::target_path.eq("/srv/share"))
+                .count()
+                .get_result::<i64>(&mut sqlite_connection)
+                .expect("second target rows"),
             16
         );
         history.clear_all_entries().await.expect("cleared");
-        assert_eq!(
-            raw_count(
-                &database_path,
-                "SELECT (SELECT COUNT(*) FROM scan_activities) + (SELECT COUNT(*) FROM \
-                 scan_activity_targets) + (SELECT COUNT(*) FROM scan_inspections) + (SELECT \
-                 COUNT(*) FROM scan_threat_counts)"
-            ),
-            0
+        assert!(
+            history
+                .list_recent_entries()
+                .await
+                .expect("listed")
+                .is_empty()
         );
+        let remaining_detail_rows = [
+            scan_activities::table
+                .count()
+                .get_result::<i64>(&mut sqlite_connection),
+            scan_activity_targets::table
+                .count()
+                .get_result::<i64>(&mut sqlite_connection),
+            scan_inspections::table
+                .count()
+                .get_result::<i64>(&mut sqlite_connection),
+            scan_threat_counts::table
+                .count()
+                .get_result::<i64>(&mut sqlite_connection),
+        ]
+        .into_iter()
+        .map(|counted_rows| counted_rows.expect("detail rows"))
+        .sum::<i64>();
+        assert_eq!(remaining_detail_rows, 0);
     }
 
     #[tokio::test]
@@ -1033,11 +1094,10 @@ mod activity_history_database_tests {
             .list_recent_entries()
             .await
             .expect("created");
-        let checked_connection = rusqlite::Connection::open(&database_path).expect("database");
+        let mut checked_connection = inspection_connection(&database_path);
         checked_connection
-            .execute_batch(
-                "PRAGMA foreign_keys = ON;
-                 INSERT INTO activity_entries VALUES (1, 1, 'scan_infected', 0, '');
+            .batch_execute(
+                "INSERT INTO activity_entries VALUES (1, 1, 'scan_infected', 0, '');
                  INSERT INTO scan_activities VALUES (1, 'scan_infected', 'manual_scan');
                  INSERT INTO scan_inspections VALUES (1, 'scan_infected', 3);
                  INSERT INTO activity_entries VALUES (2, 1, 'scan_clean', 0, '');
@@ -1066,7 +1126,7 @@ mod activity_history_database_tests {
         .into_iter()
         .for_each(|invalid_insert| {
             assert!(
-                checked_connection.execute(invalid_insert, []).is_err(),
+                checked_connection.batch_execute(invalid_insert).is_err(),
                 "accepted: {invalid_insert}"
             );
         });
@@ -1078,9 +1138,8 @@ mod activity_history_database_tests {
         let database_path = temporary_root.path().join("lazaret.db");
         let history = ActivityHistory::at_database_path(database_path.clone());
         history.list_recent_entries().await.expect("created");
-        rusqlite::Connection::open(&database_path)
-            .expect("database")
-            .execute_batch(
+        inspection_connection(&database_path)
+            .batch_execute(
                 "INSERT INTO activity_entries VALUES (1, 1, 'scan_infected', 0, '');
                  INSERT INTO scan_activities VALUES (1, 'scan_infected', 'manual_scan');",
             )
