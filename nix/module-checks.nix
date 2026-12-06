@@ -20,6 +20,24 @@ let
     ];
   };
 
+  daemonOptOutSystem = nixpkgs.lib.nixosSystem {
+    inherit (pkgs.stdenv.hostPlatform) system;
+    modules = [
+      self.nixosModules.default
+      {
+        services.lazaret.enable = true;
+        services.clamav.daemon.enable = false;
+        services.clamav.updater.enable = false;
+        boot.loader.grub.enable = false;
+        fileSystems."/" = {
+          device = "nodev";
+          fsType = "tmpfs";
+        };
+        system.stateVersion = "25.11";
+      }
+    ];
+  };
+
   liveTuningEvaluation =
     allowedSettings:
     nixpkgs.lib.nixosSystem {
@@ -186,7 +204,12 @@ assert refusedByOptionType [ "User" ];
 assert !refusedByOptionType [ "DetectPUA" ];
 assert defaultLiveTuning.enable;
 assert builtins.elem "DetectPUA" defaultLiveTuning.allowedSettings;
-assert !backgroundServiceSystem.config.services.lazaret.liveTuning.enable;
+assert backgroundServiceSystem.config.services.clamav.daemon.enable;
+assert backgroundServiceSystem.config.services.clamav.updater.enable;
+assert backgroundServiceSystem.config.services.lazaret.liveTuning.enable;
+assert !daemonOptOutSystem.config.services.clamav.daemon.enable;
+assert !daemonOptOutSystem.config.services.clamav.updater.enable;
+assert !daemonOptOutSystem.config.services.lazaret.liveTuning.enable;
 assert
   defaultSystemdServices.clamav-daemon.serviceConfig.BindReadOnlyPaths == [
     "-/run/lazaret/clamd.conf:/etc/clamav/clamd.conf"

@@ -7,15 +7,16 @@
 
 ## Install ClamAV
 
-Lazaret uses the ClamAV of your system. Turn on the daemon and signature updates, and on-access scanning if you want files blocked when they are opened:
+Lazaret uses the ClamAV of your system. The NixOS module turns on the clamd daemon and freshclam signature updates by default; set `services.clamav.daemon.enable = false` or `services.clamav.updater.enable = false` to opt out. On-access scanning is up to you, because you choose which directories it watches:
 
 ```nix
 services.clamav = {
-  daemon.enable = true;
-  updater.enable = true;
   clamonacc.enable = true;
+  daemon.settings.OnAccessIncludePath = [ "/home/alice/Downloads" ];
 };
 ```
+
+The Home Manager module can't change system services, so with it you turn on `services.clamav.daemon.enable` and `services.clamav.updater.enable` yourself.
 
 ## Install Lazaret
 
@@ -67,7 +68,7 @@ systemctl --user status lazaret.service
 
 ## Live tuning
 
-Live tuning lets you change chosen clamd settings from the app. It is on whenever `services.lazaret.enable` and `services.clamav.daemon.enable` are both set, and by default allows the six switches on the Detection page. Each change shows what will happen and asks for an administrator password, and a change that leaves clamd unable to start is rolled back.
+Live tuning lets you change chosen clamd settings from the app. It is on whenever `services.lazaret.enable` is set and `services.clamav.daemon.enable` isn't turned off, and by default allows the six switches on the Detection page. Each change shows what will happen and asks for an administrator password, and a change that leaves clamd unable to start is rolled back.
 
 ```nix
 services.lazaret.liveTuning = {

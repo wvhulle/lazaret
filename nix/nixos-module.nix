@@ -202,6 +202,8 @@ in
 
   config = lib.mkMerge [
     (lib.mkIf lazaretSettings.enable {
+      services.clamav.daemon.enable = lib.mkDefault true;
+      services.clamav.updater.enable = lib.mkDefault true;
       environment.systemPackages = [ lazaretSettings.package ];
       systemd.packages = [ lazaretSettings.package ];
       systemd.user.services.lazaret = {
