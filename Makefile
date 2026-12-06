@@ -45,7 +45,8 @@ INSTALLED_ADMIN_SERVICE_FILES := \
 	$(SYSTEM_UNIT_DIRECTORY)/lazaret-reduction-expiry.service \
 	$(SYSTEM_UNIT_DIRECTORY)/lazaret-reduction-expiry.timer \
 	$(LAZARET_SHARE_DIRECTORY)/clamav-daemon-live-tuning.conf \
-	$(LAZARET_SHARE_DIRECTORY)/clamav-clamonacc-live-tuning.conf
+	$(LAZARET_SHARE_DIRECTORY)/clamav-clamonacc-live-tuning.conf \
+	$(LAZARET_SHARE_DIRECTORY)/tunable-clamd-settings.txt
 INSTALLED_DROP_INS := \
 	$(DROP_IN_ROOT)/$(CLAMD_UNIT).d/lazaret.conf \
 	$(DROP_IN_ROOT)/$(CLAMONACC_UNIT).d/lazaret.conf
@@ -57,7 +58,7 @@ APT_PACKAGES := rustup build-essential pkg-config libgtk-4-dev libadwaita-1-dev 
 DNF_PACKAGES := rustup gcc make pkgconf-pkg-config gtk4-devel libadwaita-devel systemd-devel glib2-devel clamav clamd clamav-update
 PACMAN_PACKAGES := rustup base-devel gtk4 libadwaita systemd-libs glib2 clamav
 
-.PHONY: deps build install uninstall install-live-tuning install-binary install-data install-metainfo install-clamav-admin install-user-service install-desktop-entry install-icons install-settings-schema
+.PHONY: deps build install uninstall install-live-tuning install-binary install-data install-metainfo install-clamav-admin install-tunable-settings-file install-user-service install-desktop-entry install-icons install-settings-schema
 
 deps:
 	@. /etc/os-release; \
@@ -72,7 +73,7 @@ deps:
 build:
 	LAZARET_CLAMD_CONFIG='$(CLAMD_CONFIG)' LAZARET_CLAMD_UNIT='$(CLAMD_UNIT)' LAZARET_CLAMONACC_UNIT='$(CLAMONACC_UNIT)' $(CARGO) build --release --locked --target-dir '$(CARGO_TARGET_DIR)' --package lazaret --package lazaret-clamav-admin
 
-install: install-binary install-data install-clamav-admin
+install: install-binary install-data install-clamav-admin install-tunable-settings-file
 	$(RELOAD_SYSTEMD_AND_DBUS)
 	if $(ON_LIVE_SYSTEMD); then systemctl enable --now lazaret-reduction-expiry.timer; fi
 
@@ -97,6 +98,9 @@ install-clamav-admin:
 	install -d $(LAZARET_SHARE_DIRECTORY)
 	sed $(CLAMD_LAYOUT_SUBSTITUTIONS) clamav_admin_service/system_files/clamav-daemon-live-tuning.conf.in > $(LAZARET_SHARE_DIRECTORY)/clamav-daemon-live-tuning.conf
 	sed $(CLAMD_LAYOUT_SUBSTITUTIONS) clamav_admin_service/system_files/clamav-clamonacc-live-tuning.conf.in > $(LAZARET_SHARE_DIRECTORY)/clamav-clamonacc-live-tuning.conf
+	install -Dm644 clamd_configuration/setting_lists/tunable-clamd-settings.txt $(LAZARET_SHARE_DIRECTORY)/tunable-clamd-settings.txt
+
+install-tunable-settings-file:
 	install -d $(CONFIG_ROOT)/lazaret
 	test -e $(CONFIG_ROOT)/lazaret/tunable-settings || install -m644 /dev/null $(CONFIG_ROOT)/lazaret/tunable-settings
 
