@@ -65,6 +65,10 @@ let
     builtins.filter (moduleAssertion: !moduleAssertion.assertion)
       (liveTuningEvaluation allowedSettings).config.assertions;
 
+  shippedTunableSettingNames =
+    (liveTuningEvaluation [ ])
+    .options.services.lazaret.liveTuning.allowedSettings.type.nestedTypes.elemType.functor.payload.values;
+
   refusedByOptionType =
     allowedSettings:
     !(builtins.tryEval (
@@ -199,6 +203,12 @@ let
 in
 assert !(homeManagerEvaluation.config.dconf.settings ? "page/codeberg/wvhulle/Lazaret");
 assert failedAssertions [ "OnAccessMaxFileSize" ] == [ ];
+assert
+  nixpkgs.lib.filter (settingName: settingName != "") (
+    nixpkgs.lib.splitString "\n" (
+      builtins.readFile ../clamd_configuration/setting_lists/tunable-clamd-settings.txt
+    )
+  ) == shippedTunableSettingNames;
 assert refusedByOptionType [ "VirusEvent" ];
 assert refusedByOptionType [ "User" ];
 assert !refusedByOptionType [ "DetectPUA" ];
@@ -220,7 +230,14 @@ assert
   ];
 assert
   !(pkgs.lib.hasInfix "--config-file" defaultSystemdServices.clamav-daemon.serviceConfig.ExecStart);
-assert builtins.elem "clamav-daemon.service" defaultSystemdServices.lazaret-settings-merge.partOf;
+assert builtins.elem "clamav-daemon.service"
+  defaultSystemdServices.lazaret-settings-merge.requiredBy;
+assert builtins.elem "clamav-clamonacc.service"
+  defaultSystemdServices.lazaret-settings-merge.requiredBy;
+assert !(defaultSystemdServices ? lazaret-clamav-admin);
+assert !(defaultSystemdServices.lazaret-settings-merge.serviceConfig ? ExecStart);
+assert builtins.elem defaultLiveTuningSystem.config.services.lazaret.package
+  defaultLiveTuningSystem.config.systemd.packages;
 assert defaultLiveTuningSystem.config.systemd.timers ? lazaret-reduction-expiry;
 assert failedKeyFileAssertions "/run/agenix/abuse-ch-key" == [ ];
 assert failedKeyFileAssertions "/nix/store/abc-abuse-ch-key" != [ ];

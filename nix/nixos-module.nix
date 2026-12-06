@@ -1,4 +1,3 @@
-lazaretFlake:
 {
   config,
   lib,
@@ -70,66 +69,53 @@ let
       )
   ) (builtins.attrValues apiKeyFileSettings);
   clamavSettings = config.services.clamav;
-  system = pkgs.stdenv.hostPlatform.system;
   mergedConfigPath = "/run/lazaret/clamd.conf";
-  adminBusName = "page.codeberg.wvhulle.Lazaret.ClamavAdmin";
 
-  tunableSettingNames = builtins.filter (settingName: settingName != "") (
-    lib.splitString "\n" (
-      builtins.readFile ../clamd_configuration/setting_lists/tunable-clamd-settings.txt
-    )
-  );
+  tunableSettingNames = [
+    "OnAccessPrevention"
+    "OnAccessExtraScanning"
+    "ScanPE"
+    "ScanELF"
+    "ScanOLE2"
+    "ScanPDF"
+    "ScanHTML"
+    "ScanMail"
+    "ScanArchive"
+    "ScanSWF"
+    "ScanXMLDOCS"
+    "ScanHWP3"
+    "AlertBrokenExecutables"
+    "AlertEncrypted"
+    "AlertEncryptedArchive"
+    "AlertEncryptedDoc"
+    "AlertOLE2Macros"
+    "AlertExceedsMax"
+    "DetectPUA"
+    "HeuristicAlerts"
+    "Bytecode"
+    "MaxScanTime"
+    "MaxRecursion"
+    "MaxFiles"
+    "MaxDirectoryRecursion"
+    "MaxEmbeddedPE"
+    "MaxScanSize"
+    "MaxFileSize"
+    "OnAccessMaxFileSize"
+    "PCREMaxFileSize"
+    "OnAccessIncludePath"
+    "OnAccessExcludePath"
+    "ExcludePath"
+    "ExcludePUA"
+    "OnAccessExcludeRootUID"
+    "MaxThreads"
+  ];
   liveTuningBind = [ "-${mergedConfigPath}:/etc/clamav/clamd.conf" ];
 
-  privilegedUnitSandbox = {
-    PrivateTmp = true;
-    PrivateDevices = true;
-    PrivateNetwork = true;
-    ProtectHome = true;
-    ProtectSystem = "strict";
-    ProtectKernelTunables = true;
-    ProtectKernelModules = true;
-    ProtectKernelLogs = true;
-    ProtectControlGroups = true;
-    ProtectClock = true;
-    ProtectHostname = true;
-    NoNewPrivileges = true;
-    RestrictAddressFamilies = [ "AF_UNIX" ];
-    RestrictNamespaces = true;
-    RestrictRealtime = true;
-    RestrictSUIDSGID = true;
-    LockPersonality = true;
-    MemoryDenyWriteExecute = true;
-    SystemCallArchitectures = "native";
-    SystemCallFilter = [ "@system-service" ];
-    SystemCallErrorNumber = "EPERM";
-    UMask = "0022";
-  };
-
-  adminServiceDataFiles = pkgs.linkFarm "lazaret-clamav-admin-data" [
-    {
-      name = "share/polkit-1/actions/page.codeberg.wvhulle.Lazaret.policy";
-      path = ../clamav_admin_service/system_files/page.codeberg.wvhulle.Lazaret.policy;
-    }
-    {
-      name = "share/dbus-1/system.d/${adminBusName}.conf";
-      path = ../clamav_admin_service/system_files/page.codeberg.wvhulle.Lazaret.ClamavAdmin.conf;
-    }
-    {
-      name = "share/dbus-1/system-services/${adminBusName}.service";
-      path = ../clamav_admin_service/system_files/page.codeberg.wvhulle.Lazaret.ClamavAdmin.service;
-    }
-  ];
 in
 {
   options.services.lazaret = {
     enable = lib.mkEnableOption "Lazaret in the background for every graphical user session, so detections raise alerts";
-    package = lib.mkOption {
-      type = lib.types.package;
-      default = lazaretFlake.packages.${system}.default;
-      defaultText = lib.literalExpression "lazaret.packages.\${pkgs.stdenv.hostPlatform.system}.default";
-      description = "The Lazaret package to run.";
-    };
+    package = lib.mkPackageOption pkgs "lazaret" { };
     apiKeyFiles = {
       virustotal = lib.mkOption {
         type = lib.types.nullOr lib.types.str;
@@ -165,12 +151,6 @@ in
           drift from it until you copy them over or reset them. Changes that reduce protection
           end on their own after `reductionLifetime`.
         '';
-      };
-      adminServicePackage = lib.mkOption {
-        type = lib.types.package;
-        default = lazaretFlake.packages.${system}.clamav-admin;
-        defaultText = lib.literalExpression "lazaret.packages.\${pkgs.stdenv.hostPlatform.system}.clamav-admin";
-        description = "The root admin service that validates and applies changes.";
       };
       allowedSettings = lib.mkOption {
         type = lib.types.listOf (lib.types.enum tunableSettingNames);
@@ -234,75 +214,18 @@ in
 
       environment.etc."lazaret/tunable-settings".text = lib.concatLines liveTuning.allowedSettings;
       environment.etc."lazaret/reduction-lifetime".text = toString liveTuning.reductionLifetime;
-      environment.systemPackages = [ adminServiceDataFiles ];
-      services.dbus.packages = [ adminServiceDataFiles ];
+      environment.systemPackages = [ lazaretSettings.package ];
+      services.dbus.packages = [ lazaretSettings.package ];
       security.polkit.enable = true;
 
       systemd.tmpfiles.rules = [ "d /var/lib/lazaret 0755 root root -" ];
 
-      systemd.services.lazaret-clamav-admin = {
-        description = "Lazaret ClamAV admin service";
-        wants = [ "lazaret-settings-merge.service" ];
-        after = [ "lazaret-settings-merge.service" ];
-        serviceConfig = {
-          Type = "dbus";
-          BusName = adminBusName;
-          ExecStart = "${lib.getExe liveTuning.adminServicePackage} serve";
-          ReadWritePaths = [
-            "/var/lib/lazaret"
-            "/run/lazaret"
-            "-/var/lib/clamav"
-          ];
-          CapabilityBoundingSet = [
-            "CAP_DAC_OVERRIDE"
-            "CAP_DAC_READ_SEARCH"
-          ];
-        }
-        // privilegedUnitSandbox;
-      };
-
-      systemd.services.lazaret-settings-merge = {
-        description = "Merge runtime changes into the clamd configuration";
-        before = [
-          "clamav-daemon.service"
-          "clamav-clamonacc.service"
-        ];
-        partOf = [ "clamav-daemon.service" ];
-        requiredBy = [
-          "clamav-daemon.service"
-        ]
-        ++ lib.optional clamavSettings.clamonacc.enable "clamav-clamonacc.service";
-        serviceConfig = {
-          Type = "oneshot";
-          RemainAfterExit = true;
-          RuntimeDirectory = "lazaret";
-          RuntimeDirectoryPreserve = true;
-          ExecStart = "${lib.getExe liveTuning.adminServicePackage} merge";
-          CapabilityBoundingSet = [ "CAP_DAC_READ_SEARCH" ];
-        }
-        // privilegedUnitSandbox;
-      };
-
-      systemd.services.lazaret-reduction-expiry = {
-        description = "End runtime changes that reduced ClamAV protection once they expire";
-        unitConfig.ConditionPathExists = "/var/lib/lazaret/live-overrides.toml";
-        serviceConfig = {
-          Type = "oneshot";
-          ExecStart = "${lib.getExe liveTuning.adminServicePackage} expire";
-          ReadWritePaths = [ "/var/lib/lazaret" ];
-          CapabilityBoundingSet = [ "CAP_DAC_READ_SEARCH" ];
-        }
-        // privilegedUnitSandbox;
-      };
-
-      systemd.timers.lazaret-reduction-expiry = {
-        description = "Check for expired runtime changes that reduced ClamAV protection";
-        wantedBy = [ "timers.target" ];
-        timerConfig = {
-          OnCalendar = "*:0/15";
-          Persistent = true;
-        };
-      };
+      systemd.packages = [ lazaretSettings.package ];
+      systemd.services.lazaret-settings-merge.requiredBy = [
+        "clamav-daemon.service"
+      ]
+      ++ lib.optional clamavSettings.clamonacc.enable "clamav-clamonacc.service";
+      systemd.timers.lazaret-reduction-expiry.wantedBy = [ "timers.target" ];
 
       systemd.services.clamav-daemon.serviceConfig = {
         BindReadOnlyPaths = liveTuningBind;

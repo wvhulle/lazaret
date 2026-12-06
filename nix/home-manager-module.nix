@@ -1,4 +1,3 @@
-lazaretFlake:
 {
   config,
   lib,
@@ -88,12 +87,7 @@ in
       description = "The compiled, locked dconf database of the declared settings.";
     };
     enable = lib.mkEnableOption "Lazaret in the background, so detections raise alerts";
-    package = lib.mkOption {
-      type = lib.types.package;
-      default = lazaretFlake.packages.${pkgs.stdenv.hostPlatform.system}.default;
-      defaultText = lib.literalExpression "lazaret.packages.\${pkgs.stdenv.hostPlatform.system}.default";
-      description = "The Lazaret package to run.";
-    };
+    package = lib.mkPackageOption pkgs "lazaret" { };
     settings = lib.mkOption {
       type = lib.types.attrsOf (
         lib.types.oneOf [

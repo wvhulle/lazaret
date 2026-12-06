@@ -75,33 +75,7 @@ let
 
   cargoArtifacts = craneLib.buildDepsOnly commonArgs;
 
-  lazaretPackage = craneLib.buildPackage (
-    commonArgs
-    // {
-      inherit cargoArtifacts;
-      doCheck = false;
-      nativeBuildInputs = commonArgs.nativeBuildInputs ++ [
-        pkgs.glib
-        pkgs.gnumake
-        pkgs.wrapGAppsHook4
-      ];
-      buildInputs = commonArgs.buildInputs ++ [
-        pkgs.adwaita-icon-theme
-        pkgs.dconf
-      ];
-      preFixup = ''
-        gappsWrapperArgs+=(--prefix XDG_DATA_DIRS : "$out/share:${
-          lib.makeSearchPath "share" [
-            pkgs.adwaita-icon-theme
-            pkgs.hicolor-icon-theme
-          ]
-        }")
-      '';
-      postInstall = ''
-        make install-data PREFIX="$out"
-      '';
-    }
-  );
+  lazaretPackage = nixpkgs.legacyPackages.${system}.callPackage ./package.nix { };
 
   clamavAdminArgs = {
     inherit src;
@@ -118,14 +92,6 @@ let
   };
 
   clamavAdminArtifacts = craneLib.buildDepsOnly clamavAdminArgs;
-
-  clamavAdminPackage = craneLib.buildPackage (
-    clamavAdminArgs
-    // {
-      cargoArtifacts = clamavAdminArtifacts;
-      doCheck = false;
-    }
-  );
 
   clamavAdminTests = craneLib.cargoTest (
     clamavAdminArgs // { cargoArtifacts = clamavAdminArtifacts; }
@@ -205,7 +171,13 @@ let
     xtask = xtaskPackage;
   };
 
-  tests = craneLib.cargoTest (commonArgs // { inherit cargoArtifacts; });
+  tests = craneLib.cargoTest (
+    commonArgs
+    // {
+      inherit cargoArtifacts;
+      nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ pkgs.cacert ];
+    }
+  );
 
   clippy = craneLib.cargoClippy (
     commonArgs
@@ -286,7 +258,6 @@ in
     lazaret = lazaretPackage;
     deps = cargoArtifacts;
     xtask = xtaskPackage;
-    clamav-admin = clamavAdminPackage;
     render-screenshots = screenshotRendering.renderScreenshots;
     publish-screenshots = screenshotRendering.publishScreenshots;
     push-to-cachix = screenshotRendering.cachixPush;
@@ -356,8 +327,7 @@ in
 
   devShells.default = craneLib.devShell {
     inputsFrom = [
-      lazaretPackage
-      clamavAdminPackage
+      cargoArtifacts
       xtaskPackage
     ];
     packages = [

@@ -37,12 +37,21 @@
         }
       );
 
+      flakePackageDefault =
+        modulePath:
+        { lib, pkgs, ... }:
+        {
+          imports = [ modulePath ];
+          services.lazaret.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+        };
+
       outputPerSystem =
         outputName: lib.mapAttrs (_system: systemOutputs: systemOutputs.${outputName}) outputsBySystem;
     in
     {
-      homeManagerModules.default = import ./nix/home-manager-module.nix self;
-      nixosModules.default = import ./nix/nixos-module.nix self;
+      homeManagerModules.default = flakePackageDefault ./nix/home-manager-module.nix;
+      nixosModules.default = flakePackageDefault ./nix/nixos-module.nix;
+      overlays.default = final: prev: { lazaret = final.callPackage ./nix/package.nix { }; };
 
       packages = outputPerSystem "packages";
       checks = outputPerSystem "checks";
