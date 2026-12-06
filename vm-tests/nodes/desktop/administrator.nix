@@ -15,6 +15,7 @@
   };
 
   services.clamav = {
+    updater.enable = false;
     daemon.settings = {
       MaxThreads = 4;
       DetectPUA = true;
