@@ -99,6 +99,14 @@ pub fn primary_menu_entries(message_catalog: &MessageCatalog) -> Vec<(String, &'
             "app.preferences",
         ),
         (
+            translated_messages::window::keyboard_shortcuts_menu_item(message_catalog),
+            "app.shortcuts",
+        ),
+        (
+            translated_messages::window::help_menu_item(message_catalog),
+            "win.help",
+        ),
+        (
             translated_messages::window::about_menu_item(message_catalog),
             "app.about",
         ),
@@ -178,6 +186,8 @@ mod history_menu_actions_tests {
                 EXPORT_HISTORY_ACTION,
                 CLEAR_HISTORY_ACTION,
                 "app.preferences",
+                "app.shortcuts",
+                "win.help",
                 "app.about",
                 "app.quit"
             ]

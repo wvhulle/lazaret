@@ -9,7 +9,7 @@ Use the Flatpak bundle on distributions without a package. It is not on Flathub:
 
 ## Install ClamAV
 
-Install ClamAV with your distribution's package manager, and start the daemon and signature updates:
+Install [ClamAV](https://docs.clamav.net/manual/Installing/Packages.html) with your distribution's package manager, and start the daemon and signature updates:
 
 - Debian and Ubuntu: `sudo apt install clamav clamav-daemon clamav-freshclam clamdscan`, which starts the daemon and signature updates
 - Fedora: `sudo dnf install clamav clamd clamav-update`, then `sudo systemctl enable --now clamd@scan clamav-freshclam`
@@ -51,11 +51,18 @@ Not available in the Flatpak. Changing clamd settings needs an admin service tha
 
 ## API keys for reputation lookups
 
-Keys you paste under **Submissions → Services & Keys** are kept in your keyring. To read them from files instead:
+Keys you paste under **Preferences → Online Services** are kept in your keyring. To read them from files instead:
 
 ```sh
 flatpak run --command=gsettings page.codeberg.wvhulle.Lazaret set page.codeberg.wvhulle.Lazaret virustotal-key-file /home/alice/.config/lazaret/virustotal.key
 ```
+
+## Troubleshooting
+
+- **ClamAV programs not found**: Lazaret runs them on the host, so install them there, not in a Flatpak.
+- **No clamd socket**: clamd isn't running or listens elsewhere. Check its unit with `systemctl status`.
+- **Detections don't appear**: Lazaret can't read the system journal. Add your user to the journal group with `sudo usermod -aG systemd-journal $USER` and log in again.
+- **Signatures stay old**: read `journalctl -u clamav-freshclam` and the [freshclam FAQ](https://docs.clamav.net/faq/faq-freshclam.html).
 
 ## Update
 

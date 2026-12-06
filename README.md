@@ -2,38 +2,51 @@
 
 # Lazaret
 
-A GTK desktop front-end for the ClamAV that is already installed on your system. Lazaret scans files and folders through clamd, or with `clamscan` when clamd isn't running. It moves detections into a quarantine, raises alerts when the ClamAV services in the background find something, and schedules scans with systemd timers. It doesn't bundle a virus scanner of its own.
+A GTK desktop front-end for the [ClamAV](https://www.clamav.net/) that is already installed on your system. Lazaret scans files and folders, moves detections into a quarantine, alerts you when ClamAV finds something in the background, and schedules scans. It has no virus scanner of its own.
 
-Lazaret is a hard fork of [ClamUI](https://github.com/linx-systems/clamui).
+<img src="https://lazaret.app/screenshots/scan-results.webp" width="800" alt="Recording of a scan that found two threats, moving both to quarantine">
 
-<img src="https://codeberg.org/wvhulle/lazaret/raw/branch/screenshots/scan-results.webp" width="800" alt="Recording of a scan that found two threats, moving both to quarantine">
+## Why an anti-virus on Linux?
 
-The sidebar groups the pages the way a detection travels, and each entry shows its own status:
+Malware written for Linux desktops is rare, but not absent, and your machine also passes files on to others:
 
-- **Signatures**: Signature Sources, Database Updates.
-- **Scans**: Manual Scan, Scan Engine, On-Access Scanning, Scheduled Scans, Removable Drives.
-- **Findings**: Detections, Quarantine, Trusted Detections, Sent Samples.
+- **Package registries**: poisoned packages on npm, PyPI and crates.io end up in `~/.npm` or `~/.cargo/registry`. Lazaret's home folder scan checks these folders on purpose.
+- **Files you pass on**: downloads, mail attachments and documents on a shared drive can be harmless on Linux and harmful to the Windows users who open them next.
+- **Removable drives** from other computers.
+- **Developer machines and servers**: cryptominers and droppers target machines with SSH keys and build credentials.
 
-Recordings of every page are in [usage](https://codeberg.org/wvhulle/lazaret/src/branch/main/docs/usage.md).
+ClamAV finds known malware by its signatures and some unknown malware by heuristics. It is one layer, next to updates, limited privileges and backups, not a replacement for them.
 
-## Install
+## Quick start
 
-| System | Guide | Live tuning of clamd |
-|---|---|---|
-| NixOS | [NixOS module or Home Manager module](https://codeberg.org/wvhulle/lazaret/src/branch/main/docs/install/nixos.md) | yes |
-| Debian 13, Ubuntu 26.04, Fedora, Arch Linux | [Build from source with `make`](https://codeberg.org/wvhulle/lazaret/src/branch/main/docs/install/from-source.md) | yes |
-| Any distribution | [Flatpak bundle from the releases](https://codeberg.org/wvhulle/lazaret/src/branch/main/docs/install/flatpak.md) | no |
+1. Install ClamAV and turn on its daemon and signature updates.
+2. Install Lazaret:
+
+   | System | Guide | Live tuning of clamd |
+   |---|---|---|
+   | NixOS (recommended, and used by the author) | [NixOS or Home Manager module](https://lazaret.app/install/nixos.html) | yes |
+   | Debian 13, Ubuntu 26.04, Fedora, Arch Linux | [Build from source with `make`](https://lazaret.app/install/from-source.html) | yes |
+   | Any distribution | [Flatpak bundle from the releases](https://lazaret.app/install/flatpak.html) | no |
+
+3. Scan your downloads:
+
+   ```sh
+   lazaret ~/Downloads
+   ```
+
+Lazaret opens on the first area that needs your attention. Press <kbd>F1</kbd> for the help of the page you are on, or <kbd>Ctrl</kbd>+<kbd>?</kbd> for the keyboard shortcuts.
 
 ## Documentation
 
-- [Usage](https://codeberg.org/wvhulle/lazaret/src/branch/main/docs/usage.md): the sidebar and every page in its order, from signatures to sent samples.
-- [Architecture](https://codeberg.org/wvhulle/lazaret/src/branch/main/docs/architecture.md): how Lazaret talks to ClamAV, systemd and the ClamAV admin service.
-- [Development](https://codeberg.org/wvhulle/lazaret/src/branch/main/docs/development.md): building, testing, screenshots and recordings, translations and releases.
+- [Usage](https://lazaret.app/usage.html): what you do on each page, from signatures to sent samples.
+- [Install guides](https://lazaret.app/install/nixos.html): ClamAV setup, background alerts, live tuning and API keys for each system.
+- [ClamAV manual](https://docs.clamav.net/): clamd, freshclam, on-access scanning and signatures, from the ClamAV project.
+- [Contributing](https://lazaret.app/contributing.html): how Lazaret works, debugging, development and releases.
 
-## Contributing
+## Background
 
-Issues and pull requests are welcome on [Codeberg](https://codeberg.org/wvhulle/lazaret). See [CONTRIBUTING.md](CONTRIBUTING.md).
+Lazaret started as a hard fork of [ClamUI](https://github.com/linx-systems/clamui), which had a back-end written with Tauri. I wanted a tighter integration with the host, so I switched to full-stack Rust, apart from the GTK bindings.
 
 ## License
 
-MIT. See [LICENSE](LICENSE) and [AUTHORS](AUTHORS).
+MIT. See [LICENSE](https://codeberg.org/wvhulle/lazaret/src/branch/main/LICENSE) and [AUTHORS](https://codeberg.org/wvhulle/lazaret/src/branch/main/AUTHORS).

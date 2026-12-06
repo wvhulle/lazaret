@@ -7,7 +7,7 @@ CI builds, installs and uninstalls Lazaret this way on Debian 13, Ubuntu 26.04, 
 - Rust 1.99 (the version in `rust-toolchain.toml`), through rustup
 - GTK 4.16 and libadwaita 1.6 or newer, GLib and libsystemd, with their development headers
 - `pkg-config`, `make` and `glib-compile-schemas`
-- ClamAV: `clamdscan` or `clamscan` on `PATH`, and `freshclam`
+- ClamAV: `clamdscan` or `clamscan` on `PATH`, and `freshclam` (see [the ClamAV packages](https://docs.clamav.net/manual/Installing/Packages.html))
 - A desktop session with systemd user services
 
 On Debian, Ubuntu, Fedora and Arch, you only need `git` and `make` to start: `make deps` installs the rest with `apt`, `dnf` or `pacman`, including the ClamAV daemon and signature updater. On other distributions, install everything yourself.
@@ -55,7 +55,16 @@ systemctl --user enable --now lazaret.service
 
 ## Live tuning
 
-Live tuning lets you change chosen clamd settings from the app, after an administrator password prompt. Only settings whose value type Lazaret knows can be allowed. Settings that run commands or change identity, such as `VirusEvent` or `User`, are never accepted, and a change that leaves clamd unable to start is rolled back. A change that reduces protection ends on its own after `/etc/lazaret/reduction-lifetime` seconds (one day if the file is missing). Live tuning is off until you allow settings and let clamd and clamonacc see the merged configuration.
+Live tuning lets you change chosen [clamd settings](https://docs.clamav.net/manual/Usage/Configuration.html) from the app, after an administrator password prompt. It is off until you allow settings and let clamd and clamonacc see the merged configuration.
+
+- Settings that run commands or change identity, such as `VirusEvent` or `User`, are never accepted.
+- A change that leaves clamd unable to start is rolled back.
+- A change that reduces protection ends on its own after `/etc/lazaret/reduction-lifetime` seconds (one day if the file is missing).
+
+Settings that can be allowed:
+
+<!-- generated:tunable-settings:start -->
+<!-- generated:tunable-settings:end -->
 
 1. List the settings you allow, one per line:
 
@@ -69,13 +78,13 @@ Live tuning lets you change chosen clamd settings from the app, after an adminis
    sudo make install-live-tuning
    ```
 
-   This installs systemd drop-ins that bind the merged file over `CLAMD_CONFIG` for these two services only, so their start commands stay unchanged. It then restarts them. clamd must listen on its local socket, because the admin service waits for the restarted clamd there.
+   This makes these two services, and only them, see the merged file at `CLAMD_CONFIG`, and restarts them. clamd must listen on its local socket, because Lazaret waits for the restarted clamd there.
 
 Without changes, the merged file is identical to `CLAMD_CONFIG`. Changes are stored in `/var/lib/lazaret/live-overrides.toml`.
 
 ## API keys for reputation lookups
 
-Keys you paste under **Submissions → Services & Keys** are kept in your keyring. To read them from files instead, for example files managed by your configuration tooling, set the paths:
+Keys you paste under **Preferences → Online Services** are kept in your keyring. To read them from files instead, for example files managed by your configuration tooling, set the paths:
 
 ```sh
 gsettings set page.codeberg.wvhulle.Lazaret virustotal-key-file /home/alice/.config/lazaret/virustotal.key
@@ -83,6 +92,14 @@ gsettings set page.codeberg.wvhulle.Lazaret abuse-ch-key-file /home/alice/.confi
 ```
 
 When a path is set, Lazaret reads that file and hides the paste field.
+
+## Troubleshooting
+
+- **No clamd socket**: clamd isn't running or listens elsewhere. Check its unit (`clamav-daemon`, or `clamd@scan` on Fedora) with `systemctl status`.
+- **Detections don't appear**: Lazaret can't read the system journal. Add your user to the journal group with `sudo usermod -aG systemd-journal $USER` and log in again.
+- **Signatures stay old**: read `journalctl -u clamav-freshclam` and the [freshclam FAQ](https://docs.clamav.net/faq/faq-freshclam.html).
+- **No password prompt for live tuning or trust**: your desktop has no polkit agent running. Read `journalctl -u lazaret-clamav-admin`.
+- **Live tuning changes nothing**: the setting isn't listed in `/etc/lazaret/tunable-settings`, or `make install-live-tuning` wasn't run.
 
 ## Update
 

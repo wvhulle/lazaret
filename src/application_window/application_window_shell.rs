@@ -14,9 +14,10 @@ use crate::{
     APPLICATION_ICON_NAME,
     application_window::{
         application_actions::{
-            AboutAction, OnlineServicesAction, PreferencesAction, QuitAction, ShowWindowAction,
-            register_application_action,
+            AboutAction, KeyboardShortcutsAction, OnlineServicesAction, PreferencesAction,
+            QuitAction, ShowWindowAction, register_application_action,
         },
+        keyboard_shortcuts_dialog::{keyboard_shortcuts_dialog, register_window_shortcuts},
         page_navigation::{
             PageNavigation, PageNavigationInit, PageNavigationInput, PageNavigationOutput,
         },
@@ -140,6 +141,7 @@ pub struct ApplicationWindowShell {
 pub enum ApplicationWindowShellInput {
     WindowShowRequested,
     AboutRequested,
+    KeyboardShortcutsRequested,
     PreferencesRequested,
     OnlineServicesRequested,
     StoredServiceKeyChanged,
@@ -214,10 +216,13 @@ fn register_window_actions(sender: &AsyncComponentSender<ApplicationWindowShell>
     register_application_action(RelmAction::<ShowWindowAction>::new_stateless(
         move |_action| show_sender.emit(ApplicationWindowShellInput::WindowShowRequested),
     ));
-    let main_application = relm4::main_application();
-    main_application.set_accels_for_action("app.preferences", &["<Control>comma"]);
-    main_application.set_accels_for_action("app.quit", &["<Control>q"]);
-    main_application.set_accels_for_action("window.close", &["<Control>w"]);
+    let shortcuts_sender = sender.input_sender().clone();
+    register_application_action(RelmAction::<KeyboardShortcutsAction>::new_stateless(
+        move |_action| {
+            shortcuts_sender.emit(ApplicationWindowShellInput::KeyboardShortcutsRequested);
+        },
+    ));
+    register_window_shortcuts();
 }
 
 async fn opened_window_content(
@@ -409,6 +414,9 @@ impl AsyncComponent for ApplicationWindowShell {
             }
             ApplicationWindowShellInput::AboutRequested => {
                 present_about_dialog(&message_catalog, root)
+            }
+            ApplicationWindowShellInput::KeyboardShortcutsRequested => {
+                keyboard_shortcuts_dialog(&message_catalog).present(Some(root));
             }
             ApplicationWindowShellInput::PreferencesRequested => {
                 self.preferences_dialog.widget().present(Some(root));

@@ -40,15 +40,15 @@
   <launchable type="desktop-id">page.codeberg.wvhulle.Lazaret.desktop</launchable>
   <screenshots>
     <screenshot type="default">
-      <image>https://codeberg.org/wvhulle/lazaret/raw/branch/screenshots/scan-result.png</image>
+      <image>https://lazaret.app/screenshots/scan-result.png</image>
       <caption>Scan results with a detected test file</caption>
     </screenshot>
     <screenshot>
-      <image>https://codeberg.org/wvhulle/lazaret/raw/branch/screenshots/start-page.png</image>
+      <image>https://lazaret.app/screenshots/start-page.png</image>
       <caption>The sidebar with the status of each part of ClamAV</caption>
     </screenshot>
     <screenshot>
-      <image>https://codeberg.org/wvhulle/lazaret/raw/branch/screenshots/quarantine.png</image>
+      <image>https://lazaret.app/screenshots/quarantine.png</image>
       <caption>Quarantined files</caption>
     </screenshot>
   </screenshots>

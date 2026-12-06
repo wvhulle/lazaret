@@ -24,10 +24,13 @@ use crate::{
     application_window::{
         application_window_shell::{ApplicationWindowShell, ApplicationWindowShellInit},
         startup_arguments::{
-            StartupPageRequest, known_startup_page_names, parse_startup_arguments,
+            StartupPageRequest, StartupRequest, known_startup_page_names,
+            parse_startup_arguments,
         },
     },
-    headless_modes::headless_scheduled_scan::{parse_scheduled_scan_options, run_scheduled_scan},
+    headless_modes::headless_scheduled_scan::{
+        ScheduledScanOptions, parse_scheduled_scan_options, run_scheduled_scan,
+    },
     host_services::desktop::{
         running_instance_forwarding::{another_instance_is_running, forward_to_running_instance},
         stored_settings::{application_settings, settings_schema_is_installed},
@@ -45,10 +48,22 @@ pub(crate) const APPLICATION_ID: &str = RELEASE_APPLICATION_ID;
 #[cfg(debug_assertions)]
 pub(crate) const APPLICATION_ID: &str = "page.codeberg.wvhulle.Lazaret.Devel";
 pub(crate) const APPLICATION_DATA_NAME: &str = "lazaret";
+enum LaunchMode {
+    ScheduledScan(ScheduledScanOptions),
+    WindowSession(StartupRequest),
+}
+
 fn main() -> ExitCode {
     let message_catalog = Rc::new(MessageCatalog::for_host_messages_locale());
     let sandbox_kind = SandboxKind::detect();
     let moment_formatters = Rc::new(MomentFormatters::for_host_locale());
+    let launch_mode = match parse_scheduled_scan_options(std::env::args()) {
+        Some(scan_options) => LaunchMode::ScheduledScan(scan_options),
+        None => match parse_startup_arguments(&message_catalog, std::env::args()) {
+            Ok(startup_request) => LaunchMode::WindowSession(startup_request),
+            Err(argument_problem) => argument_problem.exit(),
+        },
+    };
     if !settings_schema_is_installed() {
         eprintln!(
             "{}",
@@ -56,10 +71,12 @@ fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
-    if let Some(scan_options) = parse_scheduled_scan_options(std::env::args()) {
-        return run_scheduled_scan(&message_catalog, sandbox_kind, scan_options);
-    }
-    let startup_request = parse_startup_arguments(std::env::args());
+    let startup_request = match launch_mode {
+        LaunchMode::ScheduledScan(scan_options) => {
+            return run_scheduled_scan(&message_catalog, sandbox_kind, scan_options);
+        }
+        LaunchMode::WindowSession(startup_request) => startup_request,
+    };
     if let StartupPageRequest::UnrecognizedPage {
         requested_page_name,
     } = &startup_request.startup_page

@@ -1,9 +1,13 @@
 use std::path::PathBuf;
 
-use crate::application_window::application_pages::{ALL_APPLICATION_PAGES, ApplicationPage};
+use clap::{CommandFactory, FromArgMatches, Parser};
 
-const STARTUP_PAGE_PREFIX: &str = "--page=";
-const BACKGROUND_ARGUMENT: &str = "--background";
+use crate::{
+    application_window::application_pages::{ALL_APPLICATION_PAGES, ApplicationPage},
+    translated_messages,
+    translated_messages::MessageCatalog,
+};
+
 const PREFERENCES_PAGE_NAME: &str = "preferences";
 const ONLINE_SERVICES_PAGE_NAME: &str = "online-services";
 const PAGE_NAME_ALIASES: [(&str, StartupPage); 6] = [
@@ -89,35 +93,72 @@ pub fn known_startup_page_names() -> Vec<&'static str> {
         .collect()
 }
 
+const KEYBOARD_SHORTCUTS_NOTE: &str =
+    "Keyboard shortcuts are listed in the window under Keyboard Shortcuts (Ctrl+?).";
+
+#[derive(Parser)]
+#[command(
+    name = "lazaret",
+    version,
+    about = "Desktop front-end for the ClamAV installed on your system",
+    after_help = KEYBOARD_SHORTCUTS_NOTE
+)]
+struct StartupArguments {
+    #[arg(long, value_name = "PAGE", help = "Open this page instead of the first area that needs attention")]
+    page: Option<String>,
+    #[arg(long, help = "Start without a window, to raise alerts for detections")]
+    background: bool,
+    #[arg(value_name = "PATH", help = "Files or folders to scan right away")]
+    scan_targets: Vec<PathBuf>,
+}
+
+fn page_name_listing(message_catalog: &MessageCatalog) -> String {
+    let page_lines: Vec<_> = ALL_APPLICATION_PAGES
+        .into_iter()
+        .map(|application_page| {
+            format!(
+                "  {:<20}{}",
+                application_page.page_name(),
+                application_page.page_title(message_catalog)
+            )
+        })
+        .chain([
+            format!(
+                "  {PREFERENCES_PAGE_NAME:<20}{}",
+                translated_messages::window::preferences_label(message_catalog)
+            ),
+            format!(
+                "  {ONLINE_SERVICES_PAGE_NAME:<20}{}",
+                translated_messages::preferences::online_services_title(message_catalog)
+            ),
+        ])
+        .collect();
+    format!("Pages for --page:\n{}", page_lines.join("\n"))
+}
+
 pub fn parse_startup_arguments(
+    message_catalog: &MessageCatalog,
     command_line_arguments: impl IntoIterator<Item = String>,
-) -> StartupRequest {
-    command_line_arguments.into_iter().skip(1).fold(
-        StartupRequest {
-            startup_page: StartupPageRequest::RecognizedPage(DEFAULT_STARTUP_PAGE),
-            scan_targets: Vec::new(),
-            start_in_background: false,
-        },
-        |mut startup_request, command_line_argument| {
-            if command_line_argument == BACKGROUND_ARGUMENT {
-                startup_request.start_in_background = true;
-                return startup_request;
-            }
-            match command_line_argument.strip_prefix(STARTUP_PAGE_PREFIX) {
-                Some(requested_page_name) => {
-                    startup_request.startup_page =
-                        StartupPageRequest::from_page_name(requested_page_name);
-                }
-                None => {
-                    let scan_target = PathBuf::from(&command_line_argument);
-                    startup_request
-                        .scan_targets
-                        .push(std::path::absolute(&scan_target).unwrap_or(scan_target));
-                }
-            }
-            startup_request
-        },
-    )
+) -> Result<StartupRequest, clap::Error> {
+    let argument_matches = StartupArguments::command()
+        .after_long_help(format!(
+            "{}\n\n{KEYBOARD_SHORTCUTS_NOTE}",
+            page_name_listing(message_catalog)
+        ))
+        .try_get_matches_from(command_line_arguments)?;
+    let startup_arguments = StartupArguments::from_arg_matches(&argument_matches)?;
+    Ok(StartupRequest {
+        startup_page: startup_arguments.page.as_deref().map_or(
+            StartupPageRequest::RecognizedPage(DEFAULT_STARTUP_PAGE),
+            StartupPageRequest::from_page_name,
+        ),
+        scan_targets: startup_arguments
+            .scan_targets
+            .into_iter()
+            .map(|scan_target| std::path::absolute(&scan_target).unwrap_or(scan_target))
+            .collect(),
+        start_in_background: startup_arguments.background,
+    })
 }
 
 #[cfg(test)]
@@ -126,10 +167,12 @@ mod startup_arguments_tests {
 
     fn parsed_arguments(command_line_arguments: &[&str]) -> StartupRequest {
         parse_startup_arguments(
+            &crate::translated_messages::english_catalog(),
             command_line_arguments
                 .iter()
                 .map(|command_line_argument| (*command_line_argument).to_owned()),
         )
+        .unwrap()
     }
 
     #[test]

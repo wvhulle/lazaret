@@ -7,11 +7,11 @@ mod embedded_migration_lists;
 mod fixture_clamav_programs;
 mod fixture_systemd_service;
 mod flatpak_bundle;
+mod generated_docs;
 mod metainfo_release_stamp;
 mod page_screenshots;
 mod release_publishing;
 mod screenshot_fixtures;
-mod screenshot_publishing;
 mod source_install;
 mod task_failure;
 mod tool_commands;
@@ -28,9 +28,9 @@ use crate::{
     dependency_update_pull_request::open_dependency_update_pull_request,
     fixture_clamav_programs::{invoked_as_fixture_program, run_fixture_program},
     flatpak_bundle::{build_flatpak_bundle, download_flatpak_dependencies},
+    generated_docs::{GeneratedDocsInputs, update_generated_docs},
     page_screenshots::{list_visible_widgets, render_page_screenshots},
     release_publishing::{ReleasePlzCommand, run_release_plz, upload_release_assets},
-    screenshot_publishing::publish_screenshots,
     source_install::check_source_install,
     task_failure::TaskFailure,
     vm_fixture_corpus::build_vm_fixture_corpus,
@@ -57,9 +57,6 @@ enum RepositoryTask {
     ListWidgets {
         #[arg(default_value = "--page=manual-scan")]
         page_argument: String,
-    },
-    PublishScreenshots {
-        screenshots_directory: PathBuf,
     },
     PushToCachix {
         #[arg(required = true)]
@@ -104,6 +101,7 @@ enum RepositoryTask {
         journey_name: JourneyName,
     },
     DescribeSessionWidgets,
+    UpdateGeneratedDocs(GeneratedDocsInputs),
     ServeFakeInternet(FakeInternetServerOptions),
     ServeTeamSharePlacement(TeamSharePlacementOptions),
 }
@@ -138,9 +136,6 @@ fn run_repository_task(repository_task: RepositoryTask) -> Result<(), TaskFailur
             skip_downloads,
             output_directory,
         } => build_flatpak_bundle(&output_directory, skip_downloads),
-        RepositoryTask::PublishScreenshots {
-            screenshots_directory,
-        } => publish_screenshots(&screenshots_directory),
         RepositoryTask::BuildVmFixtures { output_directory } => {
             build_vm_fixture_corpus(&output_directory)
         }
@@ -153,6 +148,9 @@ fn run_repository_task(repository_task: RepositoryTask) -> Result<(), TaskFailur
         }
         RepositoryTask::ServeTeamSharePlacement(placement_options) => {
             Ok(serve_team_share_placement(placement_options)?)
+        }
+        RepositoryTask::UpdateGeneratedDocs(docs_inputs) => {
+            Ok(update_generated_docs(&docs_inputs)?)
         }
         RepositoryTask::DescribeSessionWidgets => {
             describe_session_widgets()

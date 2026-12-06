@@ -1,0 +1,17 @@
+[book]
+title = "Lazaret"
+language = "en"
+src = "docs"
+
+[build]
+build-dir = "target/documentation-site"
+create-missing = false
+
+[preprocessor.mermaid]
+command = "mdbook-mermaid"
+
+[output.html]
+site-url = "/"
+git-repository-url = "https://codeberg.org/wvhulle/lazaret"
+edit-url-template = "https://codeberg.org/wvhulle/lazaret/_edit/main/{path}"
+additional-js = ["mermaid.min.js", "mermaid-init.js"]

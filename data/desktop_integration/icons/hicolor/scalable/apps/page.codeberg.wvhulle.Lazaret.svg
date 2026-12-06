@@ -8,7 +8,7 @@
       <circle cx="64" cy="62" r="54"/>
     </clipPath>
   </defs>
-  <circle cx="64" cy="68" r="54" fill="#1a5fb4"/>
+  <circle cx="64" cy="64" r="56" fill="#1a5fb4"/>
   <g clip-path="url(#badge-clip)">
     <rect x="0" y="0" width="128" height="74" fill="url(#sky-gradient)"/>
     <rect x="0" y="74" width="128" height="54" fill="#1c71d8"/>

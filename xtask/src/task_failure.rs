@@ -8,6 +8,8 @@ pub enum TaskFailure {
     FixtureSystemdFailed(#[from] zbus::Error),
     #[error("{0}")]
     FakeInternetFailed(#[from] crate::vm_journeys::FakeInternetFailure),
+    #[error("{0}")]
+    GeneratedDocsFailed(#[from] crate::generated_docs::GeneratedDocsFailure),
     #[error("environment variable {variable_name} is not set")]
     VariableMissing { variable_name: &'static str },
     #[error(

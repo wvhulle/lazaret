@@ -251,6 +251,46 @@ let
         cp ${pkgs.glib.getSchemaPath pkgs.gsettings-desktop-schemas}/*.enums.xml "$out"/
         glib-compile-schemas --strict "$out"
       '';
+  optionDocs = import ./option-docs.nix { inherit nixpkgs pkgs; };
+
+  generatedDocsArguments = lib.escapeShellArgs [
+    "--nixos-options-json"
+    "${optionDocs}/nixos-options.json"
+    "--home-manager-options-json"
+    "${optionDocs}/home-manager-options.json"
+    "--lazaret-program"
+    (lib.getExe lazaretPackage)
+  ];
+
+  updateGeneratedDocs = pkgs.writeShellApplication {
+    name = "update-generated-docs";
+    text = ''
+      exec ${lib.getExe xtaskPackage} update-generated-docs ${generatedDocsArguments} "$@"
+    '';
+  };
+
+  documentationSite = import ./documentation-site.nix {
+    inherit pkgs updateGeneratedDocs;
+    inherit (screenshotRendering) screenshots;
+  };
+
+  documentationPreview = pkgs.writeShellApplication {
+    name = "documentation-preview";
+    runtimeInputs = [
+      pkgs.static-web-server
+      pkgs.xdg-utils
+    ];
+    text = ''
+      port="''${1:-8000}"
+      site_url="http://localhost:$port"
+      static-web-server --port "$port" --root ${documentationSite} --index-files index.html &
+      server_process=$!
+      trap 'kill "$server_process"' EXIT
+      echo "serving the documentation site on $site_url, stop with Ctrl+C"
+      xdg-open "$site_url"
+      wait "$server_process"
+    '';
+  };
 in
 {
   packages = {
@@ -258,8 +298,10 @@ in
     lazaret = lazaretPackage;
     deps = cargoArtifacts;
     xtask = xtaskPackage;
+    update-generated-docs = updateGeneratedDocs;
+    documentation-site = documentationSite;
+    documentation-preview = documentationPreview;
     render-screenshots = screenshotRendering.renderScreenshots;
-    publish-screenshots = screenshotRendering.publishScreenshots;
     push-to-cachix = screenshotRendering.cachixPush;
     fetch-from-cache = screenshotRendering.cacheFetch;
     dependency-checks = pkgs.linkFarmFromDrvs "lazaret-dependency-checks" [
@@ -272,6 +314,7 @@ in
     ];
     inherit (screenshotRendering) screenshots;
   }
+  // screenshotRendering.singleScenarioScreenshots
   // ciTools;
 
   checks =
@@ -292,7 +335,6 @@ in
         unusedDependencies
         documentationLinks
         ;
-      inherit (screenshotRendering) screenshots;
     };
 
   apps =
@@ -305,13 +347,17 @@ in
         type = "app";
         program = lib.getExe self.packages.${system}.default;
       };
+      documentation-preview = {
+        type = "app";
+        program = lib.getExe documentationPreview;
+      };
+      update-generated-docs = {
+        type = "app";
+        program = lib.getExe updateGeneratedDocs;
+      };
       render-screenshots = {
         type = "app";
         program = lib.getExe screenshotRendering.renderScreenshots;
-      };
-      publish-screenshots = {
-        type = "app";
-        program = lib.getExe screenshotRendering.publishScreenshots;
       };
       push-to-cachix = {
         type = "app";

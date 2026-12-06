@@ -41,18 +41,6 @@ let
     meta.mainProgram = "render-screenshots";
   };
 
-  publishScreenshots =
-    pkgs.runCommand "publish-screenshots"
-      {
-        nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
-        meta.mainProgram = "publish-screenshots";
-      }
-      ''
-        makeWrapper ${pkgs.lib.getExe xtask} $out/bin/publish-screenshots \
-          --add-flags publish-screenshots \
-          --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.gitMinimal ]}
-      '';
-
   cachixPush =
     pkgs.runCommand "push-to-cachix"
       {
@@ -82,17 +70,33 @@ let
           --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.nix ]}
       '';
 
+  scenarioNames = pkgs.lib.concatMap (
+    scenarioPiece: if pkgs.lib.isList scenarioPiece then scenarioPiece else [ ]
+  ) (builtins.split ''animation_name: "([a-z-]+)"'' (builtins.readFile ../xtask/src/page_screenshots.rs));
+
+  singleScenarioScreenshots = pkgs.lib.listToAttrs (
+    map (scenarioName: {
+      name = "screenshot-${scenarioName}";
+      value = pkgs.runCommand "lazaret-screenshot-${scenarioName}" { } ''
+        ${pkgs.lib.getExe renderScreenshots} $out --only ${scenarioName}
+      '';
+    }) scenarioNames
+  );
+
   screenshots = pkgs.runCommand "lazaret-screenshots" { } ''
-    ${pkgs.lib.getExe renderScreenshots} $out
+    mkdir $out
+    ${pkgs.lib.concatMapStrings (scenarioScreenshots: ''
+      cp ${scenarioScreenshots}/*.webp $out/
+    '') (pkgs.lib.attrValues singleScenarioScreenshots)}
   '';
 in
 {
   inherit
     cacheFetch
     cachixPush
-    publishScreenshots
     renderScreenshots
     screenshotFonts
     screenshots
+    singleScenarioScreenshots
     ;
 }

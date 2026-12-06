@@ -163,28 +163,7 @@ let
     builtins.filter (moduleAssertion: !moduleAssertion.assertion)
       (keyFileEvaluation keyFilePath).config.assertions;
 
-  homeManagerOptionStubs =
-    { lib, ... }:
-    {
-      options = {
-        assertions = lib.mkOption {
-          type = lib.types.listOf lib.types.attrs;
-          default = [ ];
-        };
-        home.packages = lib.mkOption {
-          type = lib.types.listOf lib.types.package;
-          default = [ ];
-        };
-        dconf.settings = lib.mkOption {
-          type = lib.types.attrsOf lib.types.attrs;
-          default = { };
-        };
-        systemd.user.services = lib.mkOption {
-          type = lib.types.attrsOf lib.types.attrs;
-          default = { };
-        };
-      };
-    };
+  homeManagerOptionStubs = import ./home-manager-option-stubs.nix;
 
   homeManagerEvaluation = pkgs.lib.evalModules {
     specialArgs = { inherit pkgs; };

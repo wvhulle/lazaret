@@ -2742,6 +2742,7 @@ name = "lazaret"
 version = "0.5.0"
 dependencies = [
  "bytesize",
+ "clap",
  "fixed_decimal",
  "flate2",
  "fluent-bundle",
@@ -3520,6 +3521,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e660451e55124f798a69a5af3f49ccfbefbd41910eefd25caf2393e1f3473ec1"
 dependencies = [
  "memchr",
+ "serde",
 ]
 
 [[package]]
@@ -5612,6 +5614,7 @@ dependencies = [
  "lazaret-translation-codegen",
  "md-5",
  "multer",
+ "quick-xml",
  "rusqlite",
  "serde",
  "serde_json",

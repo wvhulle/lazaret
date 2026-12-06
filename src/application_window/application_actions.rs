@@ -23,6 +23,11 @@ relm4::new_stateless_action!(
     ONLINE_SERVICES_ACTION_NAME
 );
 relm4::new_stateless_action!(pub QuitAction, ApplicationActionGroup, "quit");
+relm4::new_stateless_action!(
+    pub KeyboardShortcutsAction,
+    ApplicationActionGroup,
+    "shortcuts"
+);
 relm4::new_stateless_action!(pub QuickScanAction, ApplicationActionGroup, "quick-scan");
 relm4::new_stateless_action!(
     pub UpdateDefinitionsAction,
@@ -52,6 +57,7 @@ relm4::new_stateful_action!(
 
 relm4::new_stateless_action!(pub ExportHistoryAction, WindowActionGroup, "export-history");
 relm4::new_stateless_action!(pub ClearHistoryAction, WindowActionGroup, "clear-history");
+relm4::new_stateless_action!(pub HelpAction, WindowActionGroup, "help");
 relm4::new_stateful_action!(pub ShowPageAction, WindowActionGroup, "show-page", String, ());
 
 pub fn register_application_action<Action>(registered_action: RelmAction<Action>)

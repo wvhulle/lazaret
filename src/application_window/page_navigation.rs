@@ -10,10 +10,11 @@ use relm4::{
 use crate::{
     application_window::{
         application_actions::{
-            ClearHistoryAction, ExportHistoryAction, OpenDetectionAction, OpenDetectionsAction,
-            QuickScanAction, ScanPathsAction, ShowPageAction, UpdateDefinitionsAction,
-            register_application_action, register_window_action,
+            ClearHistoryAction, ExportHistoryAction, HelpAction, OpenDetectionAction,
+            OpenDetectionsAction, QuickScanAction, ScanPathsAction, ShowPageAction,
+            UpdateDefinitionsAction, register_application_action, register_window_action,
         },
+        keyboard_shortcuts_dialog::page_help_url,
         application_pages::{ALL_APPLICATION_PAGES, ApplicationPage},
         history_menu_actions::{
             ClearHistoryChoice, HistoryExportChoice, HistoryExportFormat, clear_history_dialog,
@@ -195,6 +196,8 @@ pub enum PageNavigationInput {
     HistoryExportFormatChosen(HistoryExportFormat),
     HistoryClearRequested,
     HistoryClearConfirmed,
+    HelpRequested,
+    HelpOpenFailed(gtk::glib::Error),
 }
 
 #[derive(Debug)]
@@ -422,6 +425,13 @@ fn register_page_actions(
         window_root,
         RelmAction::<ClearHistoryAction>::new_stateless(move |_action| {
             clear_sender.input(PageNavigationInput::HistoryClearRequested);
+        }),
+    );
+    let help_sender = sender.clone();
+    register_window_action(
+        window_root,
+        RelmAction::<HelpAction>::new_stateless(move |_action| {
+            help_sender.input(PageNavigationInput::HelpRequested);
         }),
     );
     let quick_scan_sender = sender.clone();
@@ -1067,6 +1077,25 @@ impl Component for PageNavigation {
                         activity_history.clear_all_entries().await,
                     )
                 });
+            }
+            PageNavigationInput::HelpRequested => {
+                let failure_sender = sender.clone();
+                let parent_window = root.root().and_downcast::<gtk::Window>();
+                gtk::UriLauncher::new(&page_help_url(self.visible_page)).launch(
+                    parent_window.as_ref(),
+                    gtk::gio::Cancellable::NONE,
+                    move |launch_outcome| {
+                        if let Err(launch_failure) = launch_outcome {
+                            failure_sender.input(PageNavigationInput::HelpOpenFailed(launch_failure));
+                        }
+                    },
+                );
+            }
+            PageNavigationInput::HelpOpenFailed(launch_failure) => {
+                self.show_plain_toast(translated_messages::window::help_not_opened(
+                    &message_catalog,
+                    launch_failure.to_string(),
+                ));
             }
             PageNavigationInput::QuarantinedFileSubmissionRequested(original_path) => {
                 self.show_page(ApplicationPage::SentSamples);

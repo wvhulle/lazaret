@@ -3,9 +3,11 @@
   <schema id="page.codeberg.wvhulle.Lazaret" path="/page/codeberg/wvhulle/Lazaret/">
     <key name="show-live-progress" type="b">
       <default>true</default>
+      <summary>Show each file while a manual scan runs</summary>
     </key>
     <key name="notifications-enabled" type="b">
       <default>true</default>
+      <summary>Raise a desktop notification when ClamAV detects a file</summary>
     </key>
     <key name="close-action" type="s">
       <choices>
@@ -14,12 +16,15 @@
         <choice value="ask"/>
       </choices>
       <default>"ask"</default>
+      <summary>What closing the window does: quit, keep running in the background, or ask</summary>
     </key>
     <key name="start-in-background" type="b">
       <default>false</default>
+      <summary>Start without a window when Lazaret is launched</summary>
     </key>
     <key name="schedule-enabled" type="b">
       <default>false</default>
+      <summary>Run scheduled scans</summary>
     </key>
     <key name="schedule-frequency" type="s">
       <choices>
@@ -29,35 +34,45 @@
         <choice value="monthly"/>
       </choices>
       <default>"weekly"</default>
+      <summary>How often scheduled scans run</summary>
     </key>
     <key name="schedule-time" type="s">
       <default>"02:00"</default>
+      <summary>Time of day for daily, weekly and monthly scans, as HH:MM</summary>
     </key>
     <key name="schedule-day-of-week" type="i">
       <range min="0" max="6"/>
       <default>0</default>
+      <summary>Day of weekly scans, from 0 for Monday to 6 for Sunday</summary>
     </key>
     <key name="schedule-day-of-month" type="i">
       <range min="1" max="28"/>
       <default>1</default>
+      <summary>Day of monthly scans</summary>
     </key>
     <key name="schedule-targets" type="as">
       <default>[]</default>
+      <summary>Folders that scheduled scans check</summary>
     </key>
     <key name="schedule-skip-on-battery" type="b">
       <default>true</default>
+      <summary>Skip a scheduled scan while the computer runs on battery</summary>
     </key>
     <key name="schedule-auto-quarantine" type="b">
       <default>false</default>
+      <summary>Move files that a scheduled scan detects to quarantine</summary>
     </key>
     <key name="device-scan-enabled" type="b">
       <default>false</default>
+      <summary>Scan removable drives when they are mounted</summary>
     </key>
     <key name="device-scan-max-gigabytes" type="u">
       <default>32</default>
+      <summary>Skip removable drives larger than this many gigabytes</summary>
     </key>
     <key name="device-scan-skip-on-battery" type="b">
       <default>true</default>
+      <summary>Skip removable drive scans while the computer runs on battery</summary>
     </key>
     <key name="scan-backend" type="s">
       <choices>
@@ -66,9 +81,11 @@
         <choice value="clamscan"/>
       </choices>
       <default>"auto"</default>
+      <summary>Scanner for manual scans: clamd when it answers, always clamd, or always clamscan</summary>
     </key>
     <key name="exclusion-rules" type="a(ssb)">
       <default>[("node_modules", "directory", true), (".git", "directory", true), (".venv", "directory", true), ("build", "directory", true), ("dist", "directory", true), ("__pycache__", "directory", true)]</default>
+      <summary>Folders and patterns every scan skips, each with its kind and whether it is on</summary>
     </key>
     <key name="virustotal-key-file" type="s">
       <default>""</default>

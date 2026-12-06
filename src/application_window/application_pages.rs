@@ -46,6 +46,22 @@ impl ApplicationPage {
         }
     }
 
+    pub const fn usage_heading_anchor(self) -> &'static str {
+        match self {
+            Self::SignatureSources => "signature-sources",
+            Self::DatabaseUpdates => "database-updates",
+            Self::ScanEngine => "scan-engine",
+            Self::OnAccessScanning => "on-access-scanning",
+            Self::ScheduledScans => "scheduled-scans",
+            Self::ManualScan => "manual-scan",
+            Self::RemovableDrives => "removable-drives",
+            Self::Detections => "detections",
+            Self::Quarantine => "quarantine",
+            Self::TrustedDetections => "trusted-detections",
+            Self::SentSamples => "sent-samples",
+        }
+    }
+
     pub fn from_page_name(page_name: &str) -> Option<Self> {
         ALL_APPLICATION_PAGES
             .into_iter()
