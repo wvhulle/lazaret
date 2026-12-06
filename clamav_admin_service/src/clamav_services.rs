@@ -198,7 +198,8 @@ impl ClamavServices for SystemClamavServices<'_> {
             .await
             .map_err(dbus_failure)?;
         systemd_manager.subscribe().await.map_err(dbus_failure)?;
-        let daemon_proxy = unit_proxy_for(&bus_connection, &systemd_manager, CLAMD_DAEMON_UNIT).await?;
+        let daemon_proxy =
+            unit_proxy_for(&bus_connection, &systemd_manager, CLAMD_DAEMON_UNIT).await?;
         let on_access_proxy =
             unit_proxy_for(&bus_connection, &systemd_manager, CLAMONACC_UNIT).await?;
         let on_access_activity = current_activity(&on_access_proxy).await?;
