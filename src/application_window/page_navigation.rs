@@ -14,12 +14,12 @@ use crate::{
             OpenDetectionsAction, QuickScanAction, ScanPathsAction, ShowPageAction,
             UpdateDefinitionsAction, register_application_action, register_window_action,
         },
-        keyboard_shortcuts_dialog::page_help_url,
         application_pages::{ALL_APPLICATION_PAGES, ApplicationPage},
         history_menu_actions::{
             ClearHistoryChoice, HistoryExportChoice, HistoryExportFormat, clear_history_dialog,
             exported_history_file, history_export_dialog,
         },
+        keyboard_shortcuts_dialog::page_help_url,
         protection_evidence_refresh::{
             EvidenceRefresh, EvidenceRefreshTransition, EvidenceRefreshTrigger, GatheredEvidence,
             GatheringStart,
@@ -1086,7 +1086,8 @@ impl Component for PageNavigation {
                     gtk::gio::Cancellable::NONE,
                     move |launch_outcome| {
                         if let Err(launch_failure) = launch_outcome {
-                            failure_sender.input(PageNavigationInput::HelpOpenFailed(launch_failure));
+                            failure_sender
+                                .input(PageNavigationInput::HelpOpenFailed(launch_failure));
                         }
                     },
                 );

@@ -24,8 +24,7 @@ use crate::{
     application_window::{
         application_window_shell::{ApplicationWindowShell, ApplicationWindowShellInit},
         startup_arguments::{
-            StartupPageRequest, StartupRequest, known_startup_page_names,
-            parse_startup_arguments,
+            StartupPageRequest, StartupRequest, known_startup_page_names, parse_startup_arguments,
         },
     },
     headless_modes::headless_scheduled_scan::{

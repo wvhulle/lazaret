@@ -104,7 +104,11 @@ const KEYBOARD_SHORTCUTS_NOTE: &str =
     after_help = KEYBOARD_SHORTCUTS_NOTE
 )]
 struct StartupArguments {
-    #[arg(long, value_name = "PAGE", help = "Open this page instead of the first area that needs attention")]
+    #[arg(
+        long,
+        value_name = "PAGE",
+        help = "Open this page instead of the first area that needs attention"
+    )]
     page: Option<String>,
     #[arg(long, help = "Start without a window, to raise alerts for detections")]
     background: bool,
