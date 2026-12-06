@@ -3,6 +3,8 @@ use std::time::Duration;
 use reqwest::StatusCode;
 use serde_json::Value;
 
+use crate::host_services::threat_intel::https_client_builder::ring_backed_client_builder;
+
 const LOOKUP_BASE_URL: &str = "https://hashlookup.circl.lu/lookup/sha256";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -76,7 +78,7 @@ pub fn parse_known_file_answer(answer_bytes: &[u8]) -> Result<KnownFileLookup, C
 }
 
 pub async fn look_up_known_file(content_hash: &str) -> Result<KnownFileLookup, CirclLookupFailure> {
-    let lookup_response = reqwest::Client::builder()
+    let lookup_response = ring_backed_client_builder()
         .no_proxy()
         .build()?
         .get(format!("{LOOKUP_BASE_URL}/{content_hash}"))

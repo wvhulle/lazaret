@@ -4,7 +4,10 @@ use bytesize::ByteSize;
 use reqwest::StatusCode;
 use serde::Deserialize;
 
-use crate::host_services::threat_intel::malware_bazaar_client::percent_encoded_form_value;
+use crate::host_services::threat_intel::{
+    https_client_builder::ring_backed_client_builder,
+    malware_bazaar_client::percent_encoded_form_value,
+};
 
 const API_BASE_URL: &str = "https://www.virustotal.com/api/v3";
 const REPORT_BASE_URL: &str = "https://www.virustotal.com/gui/file";
@@ -253,7 +256,7 @@ impl VirusTotalClient {
 
     fn at_base_url(api_key: String, api_base_url: String) -> Result<Self, VirusTotalFailure> {
         Ok(Self {
-            http_client: reqwest::Client::builder().no_proxy().build()?,
+            http_client: ring_backed_client_builder().no_proxy().build()?,
             api_key,
             api_base_url,
         })

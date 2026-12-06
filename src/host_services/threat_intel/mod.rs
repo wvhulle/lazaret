@@ -1,5 +1,6 @@
 pub mod circl_hashlookup_client;
 pub mod file_reputation_check;
+pub mod https_client_builder;
 pub mod malware_bazaar_client;
 #[cfg(test)]
 pub mod recorded_answer_stub;
