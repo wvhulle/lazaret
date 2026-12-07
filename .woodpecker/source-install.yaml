@@ -39,22 +39,25 @@ steps:
     image: debian:trixie
     depends_on: [prepare-ci-tools]
     environment:
+      CARGO_BUILD_JOBS: "4"
       CARGO_TARGET_DIR: target/debian
     commands:
       - .ci-tools/xtask check-source-install
 
   - name: install-on-ubuntu
     image: ubuntu:26.04
-    depends_on: [prepare-ci-tools]
+    depends_on: [install-on-debian]
     environment:
+      CARGO_BUILD_JOBS: "4"
       CARGO_TARGET_DIR: target/ubuntu
     commands:
       - .ci-tools/xtask check-source-install
 
   - name: install-on-fedora
     image: fedora:latest
-    depends_on: [prepare-ci-tools]
+    depends_on: [install-on-ubuntu]
     environment:
+      CARGO_BUILD_JOBS: "4"
       CARGO_TARGET_DIR: target/fedora
       CLAMD_CONFIG: /etc/clamd.d/scan.conf
       CLAMD_UNIT: clamd@scan.service
@@ -63,8 +66,9 @@ steps:
 
   - name: install-on-arch
     image: archlinux:latest
-    depends_on: [prepare-ci-tools]
+    depends_on: [install-on-fedora]
     environment:
+      CARGO_BUILD_JOBS: "4"
       CARGO_TARGET_DIR: target/arch
     commands:
       - .ci-tools/xtask check-source-install

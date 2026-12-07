@@ -67,7 +67,7 @@ Journeys never read the screen. They find widgets over AT-SPI by role and access
 - The labels a journey looks for come from the English catalogue, so rewording a message keeps the tests working and removing one breaks the build.
 - A journey stops at the first failure, lists every named widget in the session and saves a screenshot.
 
-In CI the two journeys run as separate jobs and push their results to Cachix, so a commit that changes none of a journey's inputs doesn't boot its VM again.
+In CI the journeys run one after the other, after the checks pass, and push their results to Cachix, so a commit that changes none of a journey's inputs doesn't boot its VM again.
 
 ## Rules for changes
 
@@ -167,10 +167,10 @@ flatpak install --user dist/lazaret-x86_64.flatpak
 [release-plz](https://release-plz.dev/) cuts releases from the conventional commits: a `feat`, `fix` or `perf` commit on `main` leads to a release. Only the `lazaret` crate is released.
 
 - **`.woodpecker/release.yaml`**: opens or updates a release pull request on every push to `main`, with the version bump and changelog. Merging it tags `v<version>` and creates the Codeberg release.
-- **`.forgejo/workflows/flatpak.yaml`**: attaches the Flatpak bundle to a release, with a `.sha256` checksum and a `.minisig` signature made with the `MINISIGN_SECRET_KEY` secret. Without the secret the upload fails rather than publishing an unsigned file. The public key is `minisign.pub`.
+- **`.forgejo/workflows/flatpak.yaml`**: the only Forgejo Actions workflow, because flatpak-builder needs a privileged container that Codeberg's Woodpecker can't grant. It attaches the Flatpak bundle to a release, with a `.sha256` checksum and a `.minisig` signature made with the `MINISIGN_SECRET_KEY` secret. Without the secret the upload fails rather than publishing an unsigned file. The public key is `minisign.pub`.
 - **`.woodpecker/checks.yaml`**: the cargo, module, dependency and text checks, and conventional commits on pull requests.
-- **`.forgejo/workflows/vm-tests.yaml`**: the two VM journeys on every push to `main`.
-- **`.woodpecker/source-install.yaml`**: the install from source on four distributions.
+- **`.woodpecker/vm-tests.yaml`**: the two VM journeys on every push to `main`, after the checks.
+- **`.woodpecker/source-install.yaml`**: the install from source on four distributions, one after the other.
 - **`.woodpecker/online-links.yaml`**: external links, weekly, never failing the build.
 - **`.woodpecker/dependency-update-pr.yaml`**: a weekly pull request that updates `Cargo.lock` and `flake.lock`.
 
