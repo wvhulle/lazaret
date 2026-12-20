@@ -7,8 +7,7 @@ mod trust_and_allowlists;
 use std::time::Duration;
 
 use crate::vm_journeys::harness::{
-    fixture_corpus::FixtureSample, journey_progress::SAMPLE_HOME,
-    lazaret_application::wait_for_lazaret_service, lazaret_database::LazaretDatabase,
+    fixture_corpus::FixtureSample, lazaret_application::wait_for_lazaret_service,
     session_widgets::SessionWidgets, system_commands::as_root,
 };
 
@@ -39,28 +38,22 @@ pub fn run_administrator_journey() {
     clamd_settings::wait_for_clamd();
     copy_samples_for_root();
     let session_widgets = SessionWidgets::connect();
-    let database = LazaretDatabase::for_home(SAMPLE_HOME);
 
     trust_and_allowlists::allowlist_for_all_users_is_listed(&session_widgets);
     trust_and_allowlists::reporting_ignored_detection_again_needs_password(&session_widgets);
-    trust_and_allowlists::refused_password_prompt_trusts_nothing(&session_widgets, &database);
+    trust_and_allowlists::refused_password_prompt_trusts_nothing(&session_widgets);
     trust_and_allowlists::trusting_for_all_users_survives_as_hash_line(
         &session_widgets,
-        &database,
         &eicar_sha256,
     );
     trust_and_allowlists::removing_trust_for_all_users_reports_file_again(
         &session_widgets,
         &eicar_sha256,
     );
-    trust_and_allowlists::file_trusted_for_me_can_be_promoted(
-        &session_widgets,
-        &database,
-        &document_sha256,
-    );
+    trust_and_allowlists::file_trusted_for_me_can_be_promoted(&session_widgets, &document_sha256);
     system_scans::run_now_asks_for_password_and_scans(&session_widgets);
     system_scans::found_malware_is_not_a_scanner_failure(&session_widgets);
-    system_scans::scan_journal_line_becomes_detection(&session_widgets, &database);
+    system_scans::scan_journal_line_becomes_detection(&session_widgets);
     system_scans::lazaret_schedule_is_locked_by_system_timer(&session_widgets);
     system_scans::system_owned_settings_name_their_source(&session_widgets);
     system_scans::signature_sources_have_their_own_page(&session_widgets);

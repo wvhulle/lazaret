@@ -52,6 +52,8 @@ in
 
   systemd.user.services.lazaret.environment.GDK_DEBUG = "no-portals";
 
+  systemd.timers.clamav-fangfrisch.wantedBy = lib.mkForce [ ];
+
   systemd.services.clamav-fangfrisch.environment.REQUESTS_CA_BUNDLE =
     "/etc/ssl/certs/ca-certificates.crt";
 

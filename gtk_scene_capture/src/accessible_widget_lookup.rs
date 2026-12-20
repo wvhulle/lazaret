@@ -572,25 +572,41 @@ impl AccessibleTree {
         })
     }
 
-    pub async fn describe_widget_input(
+    async fn text_proxy_of(
         &self,
         located_widget: &LocatedWidget,
-    ) -> Result<String, WidgetLookupFailure> {
+    ) -> Result<TextProxy<'_>, WidgetLookupFailure> {
         let object_reference = &located_widget.object_reference;
         let destination_name = object_reference
             .name()
             .cloned()
             .ok_or(atspi::AtspiError::MissingName)?;
-        let widget_state = proxy_for(self.bus_connection(), object_reference)
-            .await?
-            .get_state()
-            .await?;
-        let text_proxy = TextProxy::builder(self.bus_connection())
+        Ok(TextProxy::builder(self.bus_connection())
             .destination(destination_name)?
             .path(object_reference.path().clone())?
             .cache_properties(zbus::proxy::CacheProperties::No)
             .build()
+            .await?)
+    }
+
+    pub async fn widget_text(
+        &self,
+        located_widget: &LocatedWidget,
+    ) -> Result<String, WidgetLookupFailure> {
+        let text_proxy = self.text_proxy_of(located_widget).await?;
+        let character_count = text_proxy.character_count().await?;
+        Ok(text_proxy.get_text(0, character_count).await?)
+    }
+
+    pub async fn describe_widget_input(
+        &self,
+        located_widget: &LocatedWidget,
+    ) -> Result<String, WidgetLookupFailure> {
+        let widget_state = proxy_for(self.bus_connection(), &located_widget.object_reference)
+            .await?
+            .get_state()
             .await?;
+        let text_proxy = self.text_proxy_of(located_widget).await?;
         let shown_text = match text_proxy.character_count().await {
             Ok(character_count) => text_proxy
                 .get_text(0, character_count)

@@ -8,7 +8,7 @@ use crate::vm_journeys::harness::{
     fixture_corpus::FixtureSample,
     journey_progress::{SAMPLE_HOME, SAMPLE_PASSWORD, announce_step},
     lazaret_application::{ApplicationPage, scan_with_lazaret, show_page},
-    lazaret_database::LazaretDatabase,
+    quarantine_page::open_quarantine_entry,
     session_widgets::{SessionWidgets, button, in_alert, in_row, row_titled},
     sway_windows::{answer_password_prompt, dismiss_password_prompt, take_screenshot},
     system_commands::{
@@ -42,32 +42,12 @@ fn quarantine_with_lazaret(session_widgets: &SessionWidgets, file_path: &str) {
     );
 }
 
-fn open_quarantined_entry(
-    session_widgets: &SessionWidgets,
-    database: &LazaretDatabase,
-    path_fragment: &str,
-) {
-    show_page(ApplicationPage::Detections);
-    show_page(ApplicationPage::Quarantine);
-    let back_button = button(findings::back_quarantine_tooltip(
-        &MessageCatalog::source_language(),
-    ));
-    if session_widgets.is_shown(&back_button) {
-        session_widgets.press(&back_button);
-    }
-    let entry_title = database.wait_for_quarantined_signature(path_fragment);
-    session_widgets.press(&row_titled(entry_title));
-    session_widgets.await_shown(&button(findings::trust_label(
-        &MessageCatalog::source_language(),
-    )));
-}
-
 fn ask_to_trust_for_all_users(
     session_widgets: &SessionWidgets,
-    database: &LazaretDatabase,
-    path_fragment: &str,
+    search_text: &str,
+    detected_sample: FixtureSample,
 ) {
-    open_quarantined_entry(session_widgets, database, path_fragment);
+    open_quarantine_entry(session_widgets, search_text, detected_sample);
     session_widgets.press(&button(findings::trust_label(
         &MessageCatalog::source_language(),
     )));
@@ -117,22 +97,19 @@ pub fn reporting_ignored_detection_again_needs_password(session_widgets: &Sessio
     );
 }
 
-pub fn refused_password_prompt_trusts_nothing(
-    session_widgets: &SessionWidgets,
-    database: &LazaretDatabase,
-) {
+pub fn refused_password_prompt_trusts_nothing(session_widgets: &SessionWidgets) {
     announce_step("cancelling or failing the password prompt trusts nothing");
     let trust_candidate = format!("{SAMPLE_HOME}/Documents/invoice.pdf.exe");
     FixtureSample::EicarInvoice.place_at(&trust_candidate);
     quarantine_with_lazaret(session_widgets, &trust_candidate);
-    ask_to_trust_for_all_users(session_widgets, database, "invoice.pdf.exe");
+    ask_to_trust_for_all_users(session_widgets, "invoice", FixtureSample::EicarInvoice);
     take_screenshot("trust_password_prompt");
     dismiss_password_prompt();
     assert!(
         !root_path_exists(TRUSTED_FILES_LIST),
         "a cancelled prompt trusted the file"
     );
-    ask_to_trust_for_all_users(session_widgets, database, "invoice.pdf.exe");
+    ask_to_trust_for_all_users(session_widgets, "invoice", FixtureSample::EicarInvoice);
     answer_password_prompt("not-the-password");
     dismiss_password_prompt();
     assert!(
@@ -148,11 +125,10 @@ pub fn refused_password_prompt_trusts_nothing(
 
 pub fn trusting_for_all_users_survives_as_hash_line(
     session_widgets: &SessionWidgets,
-    database: &LazaretDatabase,
     eicar_sha256: &str,
 ) {
     announce_step("trusting a file for all users tells clamd and survives as a hash line");
-    ask_to_trust_for_all_users(session_widgets, database, "invoice.pdf.exe");
+    ask_to_trust_for_all_users(session_widgets, "invoice", FixtureSample::EicarInvoice);
     answer_password_prompt(SAMPLE_PASSWORD);
     let expected_line = format!("{eicar_sha256}:68:Lazaret.TrustedFile");
     wait_until(
@@ -208,14 +184,13 @@ pub fn removing_trust_for_all_users_reports_file_again(
 
 pub fn file_trusted_for_me_can_be_promoted(
     session_widgets: &SessionWidgets,
-    database: &LazaretDatabase,
     document_sha256: &str,
 ) {
     announce_step("a file trusted for me can be promoted to all users from Trusted Detections");
     let promoted_candidate = format!("{SAMPLE_HOME}/Documents/payroll-macro.docm");
     FixtureSample::PayrollDocument.place_at(&promoted_candidate);
     quarantine_with_lazaret(session_widgets, &promoted_candidate);
-    open_quarantined_entry(session_widgets, database, "payroll");
+    open_quarantine_entry(session_widgets, "payroll", FixtureSample::PayrollDocument);
     session_widgets.press(&button(findings::trust_label(
         &MessageCatalog::source_language(),
     )));
@@ -225,10 +200,8 @@ pub fn file_trusted_for_me_can_be_promoted(
         )),
         widgets::trust_file_heading(&MessageCatalog::source_language()),
     ));
-    wait_until("the document trusted for me", SHORT_WAIT, || {
-        database.is_trusted_content(document_sha256)
-    });
     show_page(ApplicationPage::TrustedDetections);
+    session_widgets.await_shown(&row_titled(document_sha256));
     session_widgets.press(&in_row(
         button(findings::trust_for_all_users_tooltip(
             &MessageCatalog::source_language(),

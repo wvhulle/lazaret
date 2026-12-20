@@ -13,7 +13,7 @@ use crate::vm_journeys::{
             ApplicationAction, TrayStatus, activate_application_action, lazaret_window_is_visible,
             wait_for_lazaret_window, wait_for_tray_status,
         },
-        lazaret_database::LazaretDatabase,
+        quarantine_page::show_quarantine_entry,
         session_widgets::{SessionWidgets, button, label_containing, row_titled},
         sway_windows::take_screenshot,
         system_commands::{
@@ -84,7 +84,7 @@ pub fn on_access_scanning_is_ready() {
     });
 }
 
-pub fn downloaded_invoice_raises_one_urgent_alert(database: &LazaretDatabase, blocked_file: &str) {
+pub fn downloaded_invoice_raises_one_urgent_alert(blocked_file: &str) {
     announce_step("a downloaded invoice is blocked and raises one urgent alert");
     FixtureSample::EicarInvoice.place_at(blocked_file);
     wait_until_blocked(blocked_file);
@@ -108,18 +108,16 @@ pub fn downloaded_invoice_raises_one_urgent_alert(database: &LazaretDatabase, bl
         NotificationUrgency::Critical,
         "the alert is not urgent"
     );
-    let detection = database.wait_for_stored_detection(blocked_file);
-    assert!(
-        detection.signature_name.starts_with("Win.Fixture.Agent-1"),
-        "wrong signature: {detection:?}"
+    let blocked_signature_heading = findings::malware_blocked_signature(
+        &MessageCatalog::source_language(),
+        FixtureSample::EicarInvoice.signature_prefix(),
     );
     assert!(
-        detection.detection_sources.starts_with("on_access"),
-        "not recorded as on-access: {detection:?}"
-    );
-    assert!(
-        detection.resolution_kind.is_empty(),
-        "should be unresolved: {detection:?}"
+        matching_alerts[0]
+            .shown_text
+            .contains(&blocked_signature_heading),
+        "the alert does not name the signature with {blocked_signature_heading:?}: {}",
+        matching_alerts[0].shown_text
     );
     assert_lines_stay_at(blocked_file, Duration::from_secs(8));
     wait_for_tray_status(TrayStatus::NeedsAttention);
@@ -165,7 +163,6 @@ pub fn alert_opens_detection_and_look_up_sends_only_signature(session_widgets: &
 
 pub fn quarantining_from_timeline_neutralises_file(
     session_widgets: &SessionWidgets,
-    database: &LazaretDatabase,
     blocked_file: &str,
     quarantine_directory: &str,
 ) {
@@ -174,18 +171,11 @@ pub fn quarantining_from_timeline_neutralises_file(
         &MessageCatalog::source_language(),
     )));
     wait_until_missing(blocked_file);
-    wait_until("the detection resolved as quarantined", SHORT_WAIT, || {
-        database
-            .stored_detection(blocked_file)
-            .is_some_and(|detection| detection.resolution_kind == "quarantined")
-    });
+    session_widgets.await_shown(&label_containing(findings::moved_quarantine(
+        &MessageCatalog::source_language(),
+    )));
     wait_for_tray_status(TrayStatus::Active);
-    assert!(
-        database
-            .wait_for_quarantined_signature("invoice.pdf.exe")
-            .starts_with("Win.Fixture.Agent-1"),
-        "the quarantine lost the signature"
-    );
+    show_quarantine_entry(session_widgets, "invoice", FixtureSample::EicarInvoice);
     let payload_entries = fs::read_dir(quarantine_directory).unwrap_or_else(|listing_failure| {
         panic!("{quarantine_directory} is unreadable: {listing_failure}")
     });

@@ -317,6 +317,15 @@ impl SessionWidgets {
             });
     }
 
+    pub fn shown_text(&self, widget_target: &WidgetTarget) -> String {
+        let located_widget = self.wait_for_widget(widget_target, DEFAULT_WIDGET_TIMEOUT);
+        self.async_runtime
+            .block_on(self.accessible_tree.widget_text(&located_widget))
+            .unwrap_or_else(|reading_failure| {
+                panic!("reading the text of {widget_target:?} failed: {reading_failure}")
+            })
+    }
+
     pub fn describe_widget_input(&self, widget_target: &WidgetTarget) -> String {
         let Some(located_widget) = self.located_within(widget_target, DEFAULT_WIDGET_TIMEOUT)
         else {

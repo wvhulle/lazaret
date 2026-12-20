@@ -2,7 +2,7 @@ pub mod desktop_notifications;
 pub mod fixture_corpus;
 pub mod journey_progress;
 pub mod lazaret_application;
-pub mod lazaret_database;
+pub mod quarantine_page;
 pub mod session_widgets;
 pub mod sway_windows;
 pub mod system_commands;

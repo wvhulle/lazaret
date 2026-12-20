@@ -31,9 +31,11 @@ impl TrayStatus {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ApplicationPage {
+    DatabaseUpdates,
     Detections,
     Quarantine,
     TrustedDetections,
+    SentSamples,
     ScheduledScans,
     ScanEngine,
     SignatureSources,
@@ -42,9 +44,11 @@ pub enum ApplicationPage {
 impl ApplicationPage {
     const fn page_name(self) -> &'static str {
         match self {
+            Self::DatabaseUpdates => "database-updates",
             Self::Detections => "detections",
             Self::Quarantine => "quarantine",
             Self::TrustedDetections => "trusted-detections",
+            Self::SentSamples => "sent-samples",
             Self::ScheduledScans => "scheduled-scans",
             Self::ScanEngine => "scan-engine",
             Self::SignatureSources => "signature-sources",
@@ -89,7 +93,30 @@ fn session_connection() -> zbus::Connection {
     })
 }
 
+fn application_owns_bus_name() -> bool {
+    zbus::block_on(session_connection().call_method(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        Some("org.freedesktop.DBus"),
+        "NameHasOwner",
+        &(APPLICATION_BUS_NAME,),
+    ))
+    .and_then(|ownership_reply| ownership_reply.body().deserialize::<bool>())
+    .unwrap_or_else(|ownership_failure| {
+        panic!("asking who owns {APPLICATION_BUS_NAME} failed: {ownership_failure}")
+    })
+}
+
+fn wait_for_application_bus_name() {
+    wait_until(
+        "Lazaret owning its session bus name",
+        Duration::from_secs(60),
+        application_owns_bus_name,
+    );
+}
+
 fn activate_gtk_action(object_path: &str, action_name: &str, action_parameters: Vec<Variant<'_>>) {
+    wait_for_application_bus_name();
     zbus::block_on(session_connection().call_method(
         Some(APPLICATION_BUS_NAME),
         object_path,
@@ -167,11 +194,7 @@ pub fn wait_for_lazaret_service() {
     wait_until("the Lazaret user service", Duration::from_secs(60), || {
         command_succeeds("systemctl", &["--user", "is-active", "lazaret.service"])
     });
-    wait_until(
-        "Lazaret on the session bus",
-        Duration::from_secs(60),
-        || command_succeeds("busctl", &["--user", "status", APPLICATION_BUS_NAME]),
-    );
+    wait_for_application_bus_name();
     wait_until("the Lazaret tray item", Duration::from_secs(60), || {
         tray_bus_name().is_some()
     });
@@ -181,4 +204,29 @@ pub fn wait_for_lazaret_service() {
 pub fn scan_with_lazaret(scanned_paths: &[&str]) {
     succeed("lazaret", scanned_paths);
     wait_for_lazaret_window();
+}
+
+fn lazaret_service_property(property_name: &str) -> String {
+    succeed(
+        "systemctl",
+        &[
+            "--user",
+            "show",
+            "--property",
+            property_name,
+            "--value",
+            "lazaret.service",
+        ],
+    )
+    .trim()
+    .to_owned()
+}
+
+pub fn assert_lazaret_never_crashed() {
+    let automatic_restarts = lazaret_service_property("NRestarts");
+    assert_eq!(
+        automatic_restarts, "0",
+        "Lazaret crashed and systemd restarted it {automatic_restarts} time(s); see \
+         systemd-coredump in the journal"
+    );
 }

@@ -24,6 +24,7 @@ pub fn run_vm_journey(journey_name: JourneyName) {
             journeys::administrator_journey::run_administrator_journey();
         }
     }
+    harness::lazaret_application::assert_lazaret_never_crashed();
     eprintln!("every step of {journey_name:?} passed");
 }
 

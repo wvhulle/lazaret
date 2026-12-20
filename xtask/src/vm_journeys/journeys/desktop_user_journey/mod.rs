@@ -9,7 +9,6 @@ use crate::vm_journeys::{
         fixture_corpus::FixtureSample,
         journey_progress::SAMPLE_HOME,
         lazaret_application::wait_for_lazaret_service,
-        lazaret_database::LazaretDatabase,
         session_widgets::SessionWidgets,
         system_commands::{run_command, wait_until},
     },
@@ -81,15 +80,13 @@ pub fn run_desktop_user_journey() {
     clear_request_log();
     wait_for_lazaret_service();
     let session_widgets = SessionWidgets::connect();
-    let database = LazaretDatabase::for_home(SAMPLE_HOME);
 
     on_access_alerts::lazaret_starts_without_window();
     on_access_alerts::on_access_scanning_is_ready();
-    on_access_alerts::downloaded_invoice_raises_one_urgent_alert(&database, &blocked_file);
+    on_access_alerts::downloaded_invoice_raises_one_urgent_alert(&blocked_file);
     on_access_alerts::alert_opens_detection_and_look_up_sends_only_signature(&session_widgets);
     on_access_alerts::quarantining_from_timeline_neutralises_file(
         &session_widgets,
-        &database,
         &blocked_file,
         &journey_paths.quarantine_directory,
     );
@@ -99,22 +96,17 @@ pub fn run_desktop_user_journey() {
         &journey_paths,
     );
     on_access_alerts::colleague_file_on_team_share_is_blocked();
-    documents_and_submissions::manual_scan_quarantines_documents(
-        &session_widgets,
-        &database,
-        &journey_paths,
-    );
+    documents_and_submissions::manual_scan_quarantines_documents(&session_widgets, &journey_paths);
     documents_and_submissions::invoice_upload_is_named_by_hash_and_never_repeated(
         &session_widgets,
-        &database,
         &invoice_sha256,
     );
     documents_and_submissions::scan_result_menu_offers_working_actions(
         &session_widgets,
         &journey_paths,
     );
-    signature_updates::update_fails_while_internet_drops_packets(&database);
-    signature_updates::update_fetches_fixed_signatures_and_hides_key(&session_widgets, &database);
+    signature_updates::update_fails_while_internet_drops_packets(&session_widgets);
+    signature_updates::update_fetches_fixed_signatures_and_hides_key(&session_widgets);
     on_access_alerts::missed_detections_summarised_at_next_start(&journey_paths);
-    signature_updates::api_keys_never_reach_database(&database);
+    signature_updates::api_keys_never_written_to_disk();
 }

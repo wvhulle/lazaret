@@ -21,6 +21,14 @@ impl FixtureSample {
         }
     }
 
+    pub const fn signature_prefix(self) -> &'static str {
+        match self {
+            Self::EicarInvoice | Self::HolidayArchive => "Win.Fixture.Agent-1",
+            Self::PayrollDocument => "Doc.Fixture.FalsePositive-1",
+            Self::ToolbarInstaller => "PUA.Win.Fixture.Toolbar-1",
+        }
+    }
+
     pub fn source_path(self) -> String {
         format!("{SAMPLES_DIRECTORY}/{}", self.file_name())
     }

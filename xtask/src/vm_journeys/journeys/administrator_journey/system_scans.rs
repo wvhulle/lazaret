@@ -8,7 +8,6 @@ use crate::vm_journeys::harness::{
     fixture_corpus::FixtureSample,
     journey_progress::{SAMPLE_HOME, SAMPLE_PASSWORD, announce_step},
     lazaret_application::{ApplicationPage, show_page},
-    lazaret_database::LazaretDatabase,
     session_widgets::{SessionWidgets, button, label_containing},
     sway_windows::{answer_password_prompt, take_screenshot},
     system_commands::{as_root, journal_text, wait_until},
@@ -73,23 +72,13 @@ pub fn found_malware_is_not_a_scanner_failure(session_widgets: &SessionWidgets) 
     );
 }
 
-pub fn scan_journal_line_becomes_detection(
-    session_widgets: &SessionWidgets,
-    database: &LazaretDatabase,
-) {
+pub fn scan_journal_line_becomes_detection(session_widgets: &SessionWidgets) {
     announce_step("the scan's journal line becomes a detection that is not called blocked");
-    let detection = database.wait_for_stored_detection(SCANNED_FILE);
-    assert!(
-        detection.signature_name.starts_with("Win.Fixture.Agent-1"),
-        "{detection:?}"
+    let found_signature_heading = findings::malware_found_signature(
+        &MessageCatalog::source_language(),
+        FixtureSample::EicarInvoice.signature_prefix(),
     );
-    assert_eq!(
-        detection.detection_sources, "scheduled_scan",
-        "wrong source: {detection:?}"
-    );
-    wait_for_notification(&text_before_placeholder(|signature_name| {
-        findings::malware_found_signature(&MessageCatalog::source_language(), signature_name)
-    }));
+    wait_for_notification(&found_signature_heading);
     assert!(
         notifications_mentioning(&text_before_placeholder(|signature_name| {
             findings::malware_blocked_signature(&MessageCatalog::source_language(), signature_name)
