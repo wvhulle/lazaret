@@ -7,7 +7,8 @@ use crate::{
     shared_widgets::scan_runs::{
         scan_progress_view::ScanProgressView,
         scan_run_progress::{
-            FinishedScan, PREPARING_SCAN_VIEW, RunningScan, ScanRunNumber, ScanStreamEnding,
+            FinishedScan, ManualScanProgress, PREPARING_SCAN_VIEW, RunningScan, ScanRunNumber,
+            ScanStreamEnding,
         },
     },
 };
@@ -122,6 +123,16 @@ impl ScanPageState {
         matches!(self, Self::ScanRunning(running_scan) if running_scan.accepts_cancel())
     }
 
+    pub fn manual_scan_progress(&self, threat_count: u64) -> ManualScanProgress {
+        match self {
+            Self::WaitingForTargets | Self::ScanFinished(_) => ManualScanProgress::ManualScanIdle,
+            Self::WritingEicarFile => ManualScanProgress::PreparingScan,
+            Self::ScanRunning(running_scan) => {
+                ManualScanProgress::of_running_view(running_scan.scan_progress_view(), threat_count)
+            }
+        }
+    }
+
     pub fn scan_progress_view(&self) -> &ScanProgressView {
         match self {
             Self::ScanRunning(running_scan) => running_scan.scan_progress_view(),
@@ -205,6 +216,31 @@ mod scan_page_state_tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn the_published_progress_follows_the_running_scan() {
+        let started_instant = Instant::now();
+        let current_run = ScanRunNumber::FIRST_RUN;
+        let mut scan_page_state = running_state(current_run, started_instant);
+        assert_eq!(
+            scan_page_state.manual_scan_progress(0),
+            ManualScanProgress::PreparingScan
+        );
+        let _found_threats =
+            scan_page_state.absorb_progress_batch(current_run, threat_batch(), started_instant);
+        assert!(matches!(
+            scan_page_state.manual_scan_progress(1),
+            ManualScanProgress::ScanningFiles {
+                planned_file_count: 4,
+                threat_count: 1,
+                ..
+            }
+        ));
+        assert_eq!(
+            ScanPageState::WaitingForTargets.manual_scan_progress(0),
+            ManualScanProgress::ManualScanIdle
+        );
     }
 
     #[test]

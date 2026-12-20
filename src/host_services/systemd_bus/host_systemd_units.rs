@@ -163,15 +163,22 @@ pub fn parse_unit_state(load_state: &str, active_state: &str) -> UnitState {
     }
 }
 
+fn service_activity_in_state(active_state: &str) -> UnitActivity {
+    match active_state {
+        "activating" | "active" | "reloading" => UnitActivity::UnitActive,
+        _other_state => UnitActivity::UnitInactive,
+    }
+}
+
 pub fn parse_service_run_state(
     active_state: &str,
     inactive_exit_microseconds: u64,
 ) -> ServiceRunState {
-    match active_state {
-        "activating" | "active" | "reloading" => ServiceRunState::ServiceRunning {
+    match service_activity_in_state(active_state) {
+        UnitActivity::UnitActive => ServiceRunState::ServiceRunning {
             started_at: timestamp_from_microseconds(inactive_exit_microseconds),
         },
-        _other_state => ServiceRunState::ServiceIdle,
+        UnitActivity::UnitInactive => ServiceRunState::ServiceIdle,
     }
 }
 
@@ -559,6 +566,42 @@ pub fn watched_unit_changes(
     .flatten()
 }
 
+async fn user_service_activity_stream(
+    user_bus: &UserBusAccess,
+    service_unit: &'static str,
+) -> zbus::Result<BoxStream<'static, zbus::Result<UnitActivity>>> {
+    let bus_connection = user_bus.connection()?;
+    let unit_path = SystemdManagerProxy::new(bus_connection)
+        .await?
+        .load_unit(service_unit)
+        .await?;
+    let unit_proxy = SystemdUnitProxy::builder(bus_connection)
+        .path(unit_path)
+        .build()
+        .await?;
+    Ok(unit_proxy
+        .receive_active_state_changed()
+        .await
+        .then(|state_change| async move {
+            let active_state = state_change.get().await?;
+            Ok(service_activity_in_state(&active_state))
+        })
+        .boxed())
+}
+
+pub fn user_service_activity_changes(
+    user_bus: UserBusAccess,
+    service_unit: &'static str,
+) -> impl Stream<Item = zbus::Result<UnitActivity>> + Send + 'static {
+    stream::once(async move {
+        match user_service_activity_stream(&user_bus, service_unit).await {
+            Ok(activity_changes) => activity_changes,
+            Err(watch_failure) => stream::iter([Err(watch_failure)]).boxed(),
+        }
+    })
+    .flatten()
+}
+
 #[cfg(test)]
 mod host_systemd_units_tests {
     use super::*;
@@ -582,6 +625,22 @@ mod host_systemd_units_tests {
             UnitState::UnitNotFound
         );
         assert_eq!(parse_unit_state("", ""), UnitState::SystemdUnavailable);
+    }
+
+    #[test]
+    fn a_starting_service_counts_as_active() {
+        assert_eq!(
+            service_activity_in_state("activating"),
+            UnitActivity::UnitActive
+        );
+        assert_eq!(
+            service_activity_in_state("deactivating"),
+            UnitActivity::UnitInactive
+        );
+        assert_eq!(
+            service_activity_in_state("failed"),
+            UnitActivity::UnitInactive
+        );
     }
 
     fn method_error_reply(error_name: &str, error_message: &str) -> zbus::Error {

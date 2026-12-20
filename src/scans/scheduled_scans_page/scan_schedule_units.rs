@@ -14,7 +14,7 @@ use crate::host_services::{
     },
 };
 
-const SERVICE_FILE_NAME: &str = "lazaret-scheduled-scan.service";
+pub const SERVICE_FILE_NAME: &str = "lazaret-scheduled-scan.service";
 const TIMER_FILE_NAME: &str = "lazaret-scheduled-scan.timer";
 const SERVICE_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),

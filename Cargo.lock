@@ -2441,6 +2441,7 @@ dependencies = [
  "ksni",
  "lazaret-clamav-admin-proxy",
  "lazaret-clamd-configuration",
+ "lazaret-protection-status-proxy",
  "lazaret-translation-codegen",
  "libc",
  "libsqlite3-sys",
@@ -2503,6 +2504,15 @@ dependencies = [
  "serde",
  "thiserror",
  "toml",
+]
+
+[[package]]
+name = "lazaret-protection-status-proxy"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "serde",
+ "zbus 6.8.0",
 ]
 
 [[package]]

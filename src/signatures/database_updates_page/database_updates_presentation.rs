@@ -74,7 +74,7 @@ impl StepActionButton for DatabaseUpdateAction {
 
 pub type DatabaseUpdateStep = TimelineStep<DatabaseUpdateAction>;
 
-fn database_condition(
+pub fn database_condition(
     database_evidence: &DatabaseEvidence,
     reference_moment: Timestamp,
 ) -> CheckedCondition {

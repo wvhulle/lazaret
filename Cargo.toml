@@ -1,5 +1,5 @@
 [workspace]
-members = ["clamd_configuration", "gtk_scene_capture", "clamav_admin_proxy", "clamav_admin_service", "translation_codegen", "xtask"]
+members = ["clamd_configuration", "gtk_scene_capture", "clamav_admin_proxy", "clamav_admin_service", "protection_status_proxy", "translation_codegen", "xtask"]
 
 [package]
 name = "lazaret"
@@ -17,13 +17,14 @@ path = "src/main.rs"
 enum_variant_names = "allow"
 
 [package.metadata.cargo-machete]
-ignored = ["icu_datetime", "lazaret-clamav-admin-proxy", "lazaret-clamd-configuration", "libsqlite3-sys"]
+ignored = ["icu_datetime", "lazaret-clamav-admin-proxy", "lazaret-clamd-configuration", "lazaret-protection-status-proxy", "libsqlite3-sys"]
 
 [dependencies]
 futures = "0.3.34"
 hex = "0.4"
 lazaret-clamav-admin-proxy = { version = "0.1.0", path = "clamav_admin_proxy" }
 lazaret-clamd-configuration = { version = "0.1.0", path = "clamd_configuration" }
+lazaret-protection-status-proxy = { version = "0.1.0", path = "protection_status_proxy", default-features = false }
 humantime = "2.4"
 ksni = "0.3.7"
 oo7 = "0.6"
@@ -65,6 +66,7 @@ unix_mode = "0.1.4"
 [dev-dependencies]
 libc = "0.2"
 tokio = { version = "1.54", features = ["macros", "rt-multi-thread"] }
+zbus = { version = "6.8.0", default-features = false, features = ["tokio", "proxy", "service", "p2p"] }
 
 [build-dependencies]
 lazaret-translation-codegen = { version = "0.1.0", path = "translation_codegen" }

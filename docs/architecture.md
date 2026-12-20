@@ -23,6 +23,7 @@ flowchart LR
     admin["lazaret-clamav-admin (root)"]
     polkit["polkit"]
     internet["VirusTotal, MalwareBazaar, CIRCL"]
+    panel["desktop panels"]
 
     pages -->|runs| programs
     programs --> clamd
@@ -34,6 +35,7 @@ flowchart LR
     pages -->|system bus| admin
     admin -->|asks| polkit
     admin -->|restarts clamd| systemd
+    panel -->|session bus, read-only| pages
 ```
 
 The source is laid out like the window: one directory per sidebar group, one per page inside it, and a page's dialogs inside the page. Code without a screen is grouped by what it talks to: ClamAV, the quarantine, systemd, the journal, the admin service and the online services.
@@ -157,12 +159,25 @@ flowchart LR
     session["graphical session"] --> service["lazaret.service: lazaret --background"]
     journal[("journal: clamd, clamonacc")] -->|wakeup| service
     service --> alert["notification and Detections page"]
+    service -->|ProtectionStatus1| panel["desktop panel"]
     timer["lazaret-scheduled-scan.timer"] --> scheduled["lazaret --scheduled-scan"]
     scheduled --> scanner["clamdscan or clamscan"]
     scheduled --> history[("history")]
 ```
 
 `lazaret --background` runs without a window and follows the journal of the ClamAV services. Scheduled scans are a systemd user timer and service in `~/.config/systemd/user`, running the same scanner code as the Manual Scan page.
+
+While it runs, with or without a window, Lazaret owns `page.codeberg.wvhulle.Lazaret.ProtectionStatus` on the session bus and serves the read-only interface `page.codeberg.wvhulle.Lazaret.ProtectionStatus1` at `/page/codeberg/wvhulle/Lazaret/ProtectionStatus1`, so a desktop panel can show its state without opening the window. Its properties announce every change:
+
+| Property | Holds |
+| --- | --- |
+| `UnresolvedDetections` | How many detections still wait for a decision. |
+| `LatestDetection` | The newest of them: its signature name, file path and when it was last seen. |
+| `ProtectionState` | Whether clamd answers, whether on-access scanning runs, and which settings are reduced, permanently or until when. |
+| `SignatureFreshness` | Whether the signatures are fresh, aging, stale or missing, and whether the updater fails. |
+| `ScanProgress` | A manual scan's phase and file counts, or that a scheduled scan runs. |
+
+The structured properties travel as a variant name with a dictionary of fields, `(sa{sv})`, so a newer Lazaret can add variants that older panels read as unrecognised. When a second Lazaret starts, for example a development build, it leaves the name to the first one.
 
 ## Stored data
 

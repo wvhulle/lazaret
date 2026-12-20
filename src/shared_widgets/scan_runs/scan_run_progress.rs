@@ -240,6 +240,42 @@ pub struct FinishedScan {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ManualScanProgress {
+    ManualScanIdle,
+    PreparingScan,
+    FindingFiles {
+        found_file_count: u64,
+    },
+    ScanningFiles {
+        inspected_file_count: u64,
+        planned_file_count: u64,
+        threat_count: u64,
+    },
+}
+
+impl ManualScanProgress {
+    pub fn of_running_view(scan_progress_view: &ScanProgressView, threat_count: u64) -> Self {
+        match scan_progress_view {
+            ScanProgressView::PreparingScan => Self::PreparingScan,
+            ScanProgressView::FindingFiles {
+                found_file_count, ..
+            } => Self::FindingFiles {
+                found_file_count: *found_file_count,
+            },
+            ScanProgressView::ScanningFiles {
+                inspected_file_count,
+                planned_file_count,
+                ..
+            } => Self::ScanningFiles {
+                inspected_file_count: *inspected_file_count,
+                planned_file_count: *planned_file_count,
+                threat_count,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PageScanActivity {
     PageScanIdle,
     PageScanActive,

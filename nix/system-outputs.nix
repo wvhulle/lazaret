@@ -56,7 +56,7 @@ let
     inherit src;
     pname = "lazaret";
     version = (lib.importTOML ../Cargo.toml).package.version;
-    cargoExtraArgs = "--locked";
+    cargoExtraArgs = "--locked --package lazaret --package lazaret-protection-status-proxy";
     strictDeps = true;
     nativeBuildInputs = [
       pkgs.pkg-config

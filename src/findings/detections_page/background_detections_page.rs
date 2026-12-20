@@ -24,9 +24,9 @@ use crate::{
         },
         detection_list_row::{DetectionListRow, DetectionListRowInit, DetectionListRowOutput},
         detections_view_state::{
-            IncidentRequest, IncidentView, JournalBatch, detections_needing_attention_first,
-            file_state_for_detection, file_states_to_keep, split_journal_batch,
-            unresolved_detection_count,
+            IncidentRequest, IncidentView, JournalBatch, LatestOpenDetection,
+            detections_needing_attention_first, file_state_for_detection, file_states_to_keep,
+            split_journal_batch, unresolved_detection_count,
         },
         incident_timeline_presentation::{
             DeletionPrompt, DisplayedDetection, IncidentStep, IncidentStepAction,
@@ -132,6 +132,7 @@ pub enum BackgroundDetectionsPageInput {
 #[derive(Debug)]
 pub enum BackgroundDetectionsPageOutput {
     UnresolvedCountChanged(usize),
+    LatestDetectionChanged(LatestOpenDetection),
     QuarantineReloadNeeded,
     AreaSummaryChanged(AreaSummary),
     EvidenceRefreshRequested,
@@ -1042,6 +1043,10 @@ impl Component for BackgroundDetectionsPage {
                 let _shell_closed =
                     sender.output(BackgroundDetectionsPageOutput::UnresolvedCountChanged(
                         unresolved_detection_count(&self.displayed_detections),
+                    ));
+                let _shell_closed =
+                    sender.output(BackgroundDetectionsPageOutput::LatestDetectionChanged(
+                        LatestOpenDetection::from(self.displayed_detections.as_slice()),
                     ));
                 self.report_area_summary(&sender);
             }

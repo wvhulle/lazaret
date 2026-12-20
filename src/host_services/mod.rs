@@ -8,6 +8,7 @@ pub mod desktop;
 pub mod detection_journal;
 pub mod lazaret_database;
 pub mod protection_evidence;
+pub mod protection_status_publisher;
 pub mod quarantine_vault;
 pub mod sample_submissions;
 pub mod systemd_bus;

@@ -4,6 +4,7 @@ use bytesize::ByteSize;
 use clamd_configuration::{
     clamd_conf_format::config_lines::ClamdConfigLines,
     merged_clamd_config::tunable_settings_in,
+    override_reports::OverrideLifetime,
     setting_kinds::limit_in_units,
     tunable_record::{BaseSettings, LiveOverrides},
 };
@@ -464,12 +465,14 @@ pub struct ReducedSetting {
     pub setting_key: String,
     pub base_value: String,
     pub changed_value: String,
+    pub override_lifetime: OverrideLifetime,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OverriddenSetting {
     pub setting_key: String,
     pub changed_value: String,
+    pub override_lifetime: OverrideLifetime,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -548,6 +551,7 @@ pub fn runtime_reductions_against(
                     changed_value: sanitize_scanner_line(
                         &override_report.changed_values.join(", "),
                     ),
+                    override_lifetime: override_report.override_lifetime,
                 })
                 .collect::<Vec<_>>();
             if reduced_settings.is_empty() {
@@ -567,6 +571,7 @@ pub fn runtime_reductions_against(
                     changed_value: sanitize_scanner_line(
                         &override_report.changed_values.join(", "),
                     ),
+                    override_lifetime: override_report.override_lifetime,
                 })
                 .collect::<Vec<_>>();
             if overridden_settings.is_empty() {
@@ -1222,6 +1227,9 @@ mod protection_evidence_tests {
                     setting_key: "OnAccessPrevention".to_owned(),
                     base_value: "yes".to_owned(),
                     changed_value: "no".to_owned(),
+                    override_lifetime: OverrideLifetime::ExpiresAt {
+                        expires_at: Timestamp::constant(86_400, 0),
+                    },
                 }],
             }
         );
@@ -1621,6 +1629,7 @@ mod protection_evidence_tests {
                 overridden_settings: vec![OverriddenSetting {
                     setting_key: "OnAccessPrevention".to_owned(),
                     changed_value: "no".to_owned(),
+                    override_lifetime: OverrideLifetime::Permanent,
                 }],
             }
         );

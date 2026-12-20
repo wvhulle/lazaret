@@ -1,4 +1,9 @@
-use std::{path::PathBuf, rc::Rc, time::Instant};
+use std::{
+    mem::discriminant,
+    path::PathBuf,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use relm4::{
     Component, ComponentController, ComponentParts, ComponentSender, Controller, RelmWidgetExt,
@@ -21,7 +26,7 @@ use crate::{
         },
         clamav_programs::clamav_report_submission::ClamavReportRequest,
         clamav_scanner::{
-            scan_progress_estimates::file_progress_text,
+            scan_progress_estimates::{RefreshThrottle, file_progress_text},
             scan_progress_events::ScanProgressEvent,
             scanner_command_builder::{
                 ProgramLookupFailure, ScannerBackend, ScannerProgramPaths, choose_scanner_backend,
@@ -73,8 +78,8 @@ use crate::{
                 ScanResultsSectionOutput,
             },
             scan_run_progress::{
-                CancelRequest, FinishedScan, PageScanActivity, RunningScan, ScanEnding,
-                ScanRunNumber, ScanStreamEnding, TemporaryScanTarget,
+                CancelRequest, FinishedScan, ManualScanProgress, PageScanActivity, RunningScan,
+                ScanEnding, ScanRunNumber, ScanStreamEnding, TemporaryScanTarget,
             },
             scan_run_start::{
                 ScanRunCommands, ScanRunRequest, finished_results_view, finished_scan_activity,
@@ -135,6 +140,8 @@ fn describe_page_notice(message_catalog: &MessageCatalog, page_notice: &ScanPage
     }
 }
 
+const PROGRESS_REPORT_INTERVAL: Duration = Duration::from_secs(1);
+
 const fn shows_page_notice(page_notice: &ScanPageNotice) -> bool {
     !matches!(page_notice, ScanPageNotice::NoNoticeShown)
 }
@@ -159,6 +166,8 @@ pub struct ScanPage {
     scan_options_section: Controller<ScanOptionsSection>,
     device_scan_activity: DeviceScanActivity,
     reported_scan_activity: PageScanActivity,
+    reported_scan_progress: ManualScanProgress,
+    progress_report_throttle: RefreshThrottle,
     recent_scans_group: Controller<ActivityHistoryGroup>,
     exclusions_section: Controller<ScanExclusionsSection>,
     toaster: Toaster,
@@ -192,6 +201,7 @@ pub enum ScanPageInput {
 #[derive(Debug)]
 pub enum ScanPageOutput {
     ScanActivityChanged(PageScanActivity),
+    ScanProgressChanged(ManualScanProgress),
     QuarantineEntriesChanged,
     ActivityRecorded,
     ClamavReportConfirmed(ClamavReportRequest),
@@ -304,6 +314,22 @@ impl ScanPage {
             let _shell_closed =
                 sender.output(ScanPageOutput::ScanActivityChanged(current_activity));
         }
+        self.report_scan_progress(sender);
+    }
+
+    fn report_scan_progress(&mut self, sender: &ComponentSender<Self>) {
+        let threat_count = self.found_threat_rows.len() as u64;
+        let current_progress = self.scan_page_state.manual_scan_progress(threat_count);
+        if current_progress == self.reported_scan_progress {
+            return;
+        }
+        if discriminant(&current_progress) == discriminant(&self.reported_scan_progress)
+            && !self.progress_report_throttle.allows_refresh(Instant::now())
+        {
+            return;
+        }
+        self.reported_scan_progress = current_progress;
+        let _shell_closed = sender.output(ScanPageOutput::ScanProgressChanged(current_progress));
     }
 
     fn chosen_scan_targets(&self) -> Vec<PathBuf> {
@@ -920,6 +946,11 @@ impl Component for ScanPage {
                 .detach(),
             device_scan_activity: DeviceScanActivity::DeviceScanIdle,
             reported_scan_activity: PageScanActivity::PageScanIdle,
+            reported_scan_progress: ManualScanProgress::ManualScanIdle,
+            progress_report_throttle: RefreshThrottle::starting_at(
+                PROGRESS_REPORT_INTERVAL,
+                Instant::now(),
+            ),
             recent_scans_group: ActivityHistoryGroup::builder()
                 .launch(ActivityHistoryGroupInit {
                     message_catalog: Rc::clone(&message_catalog),

@@ -2,6 +2,7 @@ use std::{path::PathBuf, rc::Rc};
 
 use futures::StreamExt;
 use jiff::Timestamp;
+use protection_status_proxy::{LatestDetection, ProtectionState};
 use relm4::{
     Component, ComponentController, ComponentParts, ComponentSender, Controller,
     abstractions::Toaster, actions::RelmAction, adw, adw::prelude::*, gtk, gtk::glib,
@@ -38,9 +39,12 @@ use crate::{
         },
     },
     findings::{
-        detections_page::background_detections_page::{
-            BackgroundDetectionsPage, BackgroundDetectionsPageInit, BackgroundDetectionsPageInput,
-            BackgroundDetectionsPageOutput,
+        detections_page::{
+            background_detections_page::{
+                BackgroundDetectionsPage, BackgroundDetectionsPageInit,
+                BackgroundDetectionsPageInput, BackgroundDetectionsPageOutput,
+            },
+            detections_view_state::LatestOpenDetection,
         },
         quarantine_page::quarantine_entries_page::{
             QuarantineEntriesPage, QuarantineEntriesPageInit, QuarantineEntriesPageInput,
@@ -70,8 +74,18 @@ use crate::{
             ProtectionEvidence, WATCHED_SERVICE_UNITS, gather_protection_evidence,
             lazaret_schedule_is_enabled,
         },
+        protection_status_publisher::{
+            protection_status_interface::StatusUpdate,
+            protection_status_mapping::{
+                published_detection_count, published_scan_progress, signature_freshness,
+            },
+            status_publication::{StatusPublisher, StatusUpdateChannel},
+        },
         quarantine_vault::quarantine_entry_database::QuarantineVault,
-        systemd_bus::host_systemd_units::{SystemBusAccess, UserBusAccess, watched_unit_changes},
+        systemd_bus::host_systemd_units::{
+            SystemBusAccess, UnitActivity, UserBusAccess, user_service_activity_changes,
+            watched_unit_changes,
+        },
     },
     scans::{
         manual_scan_page::{
@@ -93,6 +107,7 @@ use crate::{
             scan_engine_state::ScanEnginePageOutput,
         },
         scheduled_scans_page::{
+            scan_schedule_units::SERVICE_FILE_NAME as SCHEDULED_SCAN_SERVICE_UNIT,
             scheduled_scans_component::{
                 ScheduledScansPage, ScheduledScansPageInit, ScheduledScansPageInput,
             },
@@ -106,7 +121,7 @@ use crate::{
         },
         component_streams::{RunningStream, run_stream},
         database_migration_failure_text::describe_history_failure,
-        scan_runs::scan_run_progress::PageScanActivity,
+        scan_runs::scan_run_progress::{ManualScanProgress, PageScanActivity},
     },
     signatures::{
         database_updates_page::{
@@ -164,7 +179,11 @@ pub struct PageNavigation {
     evidence_refresh: EvidenceRefresh,
     gathered_evidence: GatheredEvidence,
     area_summaries: Vec<SidebarAreaSummary>,
+    status_publisher: StatusPublisher,
+    manual_scan_progress: ManualScanProgress,
+    scheduled_scan_activity: UnitActivity,
     _unit_watch: RunningStream,
+    _scheduled_scan_watch: RunningStream,
 }
 
 #[derive(Debug)]
@@ -181,10 +200,12 @@ pub enum PageNavigationInput {
     ActivityRecorded,
     SignaturesUpdated,
     UnresolvedDetectionsChanged(usize),
+    LatestDetectionChanged(LatestOpenDetection),
     QuarantineEntriesReloaded,
     AreaSummaryReported(SidebarAreaSummary),
     EvidenceRefreshRequested,
     ManualScanActivityChanged(PageScanActivity),
+    ManualScanProgressChanged(ManualScanProgress),
     DeviceScanSlotRequested { drive_name: String },
     DeviceScanEnded,
     SubmissionsChanged,
@@ -207,6 +228,7 @@ pub enum PageNavigationCommand {
         gathered_at: Timestamp,
     },
     WatchedUnitChanged,
+    ScheduledScanActivityChanged(zbus::Result<UnitActivity>),
     HistoryLoadedForExport {
         export_format: HistoryExportFormat,
         load_outcome: Result<Vec<ActivityEntryRecord>, ActivityHistoryFailure>,
@@ -247,6 +269,9 @@ fn forwarded_scan_output(scan_output: ScanPageOutput) -> PageNavigationInput {
     match scan_output {
         ScanPageOutput::ScanActivityChanged(scan_activity) => {
             PageNavigationInput::ManualScanActivityChanged(scan_activity)
+        }
+        ScanPageOutput::ScanProgressChanged(scan_progress) => {
+            PageNavigationInput::ManualScanProgressChanged(scan_progress)
         }
         ScanPageOutput::QuarantineEntriesChanged => PageNavigationInput::QuarantineEntriesChanged,
         ScanPageOutput::ActivityRecorded => PageNavigationInput::ActivityRecorded,
@@ -311,6 +336,9 @@ fn forwarded_detections_output(
     match detections_output {
         BackgroundDetectionsPageOutput::UnresolvedCountChanged(unresolved_detections) => {
             PageNavigationInput::UnresolvedDetectionsChanged(unresolved_detections)
+        }
+        BackgroundDetectionsPageOutput::LatestDetectionChanged(latest_detection) => {
+            PageNavigationInput::LatestDetectionChanged(latest_detection)
         }
         BackgroundDetectionsPageOutput::QuarantineReloadNeeded => {
             PageNavigationInput::QuarantineEntriesChanged
@@ -594,6 +622,14 @@ impl PageNavigation {
         }
     }
 
+    fn publish_scan_progress(&self) {
+        self.status_publisher
+            .publish(StatusUpdate::ScanProgressChanged(published_scan_progress(
+                self.manual_scan_progress,
+                self.scheduled_scan_activity,
+            )));
+    }
+
     fn show_plain_toast(&self, toast_text: String) {
         self.toaster.add_toast(
             adw::Toast::builder()
@@ -872,6 +908,16 @@ impl Component for PageNavigation {
             shown_page: initial_page,
             next_state: initial_start_state,
         } = initial_start_page(navigation_init.startup_page);
+        let StatusUpdateChannel {
+            status_publisher,
+            pending_updates,
+        } = StatusUpdateChannel::default();
+        let publication_bus = user_bus.clone();
+        sender.command(move |_no_command_output, shutdown| {
+            shutdown
+                .register(pending_updates.publish_on(publication_bus))
+                .drop_on_shutdown()
+        });
         let mut model = Self {
             message_catalog: Rc::clone(&message_catalog),
             moment_formatters,
@@ -902,10 +948,18 @@ impl Component for PageNavigation {
             evidence_refresh: EvidenceRefresh::NothingRunning,
             gathered_evidence: GatheredEvidence::NotGatheredYet,
             area_summaries: Vec::new(),
+            status_publisher,
+            manual_scan_progress: ManualScanProgress::ManualScanIdle,
+            scheduled_scan_activity: UnitActivity::UnitInactive,
             _unit_watch: run_stream(
                 &sender,
                 watched_unit_changes(system_bus.clone(), &WATCHED_SERVICE_UNITS)
                     .map(|()| PageNavigationCommand::WatchedUnitChanged),
+            ),
+            _scheduled_scan_watch: run_stream(
+                &sender,
+                user_service_activity_changes(user_bus.clone(), SCHEDULED_SCAN_SERVICE_UNIT)
+                    .map(PageNavigationCommand::ScheduledScanActivityChanged),
             ),
             system_bus,
             user_bus,
@@ -990,12 +1044,26 @@ impl Component for PageNavigation {
                 self.show_area_summaries([sidebar_summary]);
             }
             PageNavigationInput::UnresolvedDetectionsChanged(unresolved_detections) => {
+                self.status_publisher
+                    .publish(StatusUpdate::UnresolvedDetectionsCounted(
+                        published_detection_count(unresolved_detections),
+                    ));
                 let _window_closed = sender.output(
                     PageNavigationOutput::UnresolvedDetectionsChanged(unresolved_detections),
                 );
             }
+            PageNavigationInput::LatestDetectionChanged(latest_detection) => {
+                self.status_publisher
+                    .publish(StatusUpdate::LatestDetectionFound(LatestDetection::from(
+                        &latest_detection,
+                    )));
+            }
             PageNavigationInput::EvidenceRefreshRequested => {
                 self.advance_evidence_refresh(EvidenceRefreshTrigger::RefreshRequested, &sender);
+            }
+            PageNavigationInput::ManualScanProgressChanged(scan_progress) => {
+                self.manual_scan_progress = scan_progress;
+                self.publish_scan_progress();
             }
             PageNavigationInput::ManualScanActivityChanged(scan_activity) => {
                 let _slot_reply = self.apply_scan_slot_event(match scan_activity {
@@ -1154,9 +1222,20 @@ impl Component for PageNavigation {
                     ));
                 if let GatheredEvidence::Gathered {
                     protection_evidence,
-                    ..
+                    gathered_at,
                 } = &self.gathered_evidence
                 {
+                    self.status_publisher
+                        .publish(StatusUpdate::ProtectionStateGathered(
+                            ProtectionState::from(protection_evidence.as_ref()),
+                        ));
+                    self.status_publisher
+                        .publish(StatusUpdate::SignatureFreshnessChecked(
+                            signature_freshness(
+                                &protection_evidence.signature_evidence,
+                                *gathered_at,
+                            ),
+                        ));
                     let online_service_access = protection_evidence.online_service_access.clone();
                     self.quarantine_page
                         .emit(QuarantineEntriesPageInput::ServiceAccessChanged(
@@ -1171,6 +1250,13 @@ impl Component for PageNavigation {
             }
             PageNavigationCommand::WatchedUnitChanged => {
                 self.advance_evidence_refresh(EvidenceRefreshTrigger::WatchedUnitChanged, &sender);
+            }
+            PageNavigationCommand::ScheduledScanActivityChanged(Ok(scheduled_scan_activity)) => {
+                self.scheduled_scan_activity = scheduled_scan_activity;
+                self.publish_scan_progress();
+            }
+            PageNavigationCommand::ScheduledScanActivityChanged(Err(watch_failure)) => {
+                log_failure_to_journal("watching the scheduled scan failed", &watch_failure);
             }
             PageNavigationCommand::HistoryLoadedForExport {
                 export_format,

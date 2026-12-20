@@ -433,6 +433,8 @@ pub fn on_access_page_steps(
 
 #[cfg(test)]
 mod on_access_presentation_tests {
+    use clamd_configuration::override_reports::OverrideLifetime;
+
     use super::*;
     use crate::{
         host_services::protection_evidence::{
@@ -648,6 +650,7 @@ mod on_access_presentation_tests {
                     setting_key: setting_key.to_owned(),
                     base_value: "yes".to_owned(),
                     changed_value: "no".to_owned(),
+                    override_lifetime: OverrideLifetime::Permanent,
                 }],
             },
             ..healthy_evidence()

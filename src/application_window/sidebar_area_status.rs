@@ -1031,6 +1031,8 @@ pub fn first_area_needing_attention(area_summaries: &[SidebarAreaSummary]) -> Ap
 
 #[cfg(test)]
 mod application_page_status_tests {
+    use clamd_configuration::override_reports::OverrideLifetime;
+
     use super::*;
     use crate::{
         host_services::{
@@ -1450,6 +1452,7 @@ mod application_page_status_tests {
                     setting_key: "OnAccessPrevention".to_owned(),
                     base_value: "yes".to_owned(),
                     changed_value: "no".to_owned(),
+                    override_lifetime: OverrideLifetime::Permanent,
                 }],
             },
             ..healthy_evidence()

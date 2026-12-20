@@ -3,6 +3,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use jiff::Timestamp;
+
 use crate::{
     findings::detections_page::{
         detected_file_state::{DetectedFileState, OpeningCheck},
@@ -207,6 +209,33 @@ pub fn unresolved_detection_count(displayed_detections: &[DisplayedDetection]) -
         .count()
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum LatestOpenDetection {
+    NoOpenDetection,
+    OpenDetection {
+        signature_name: String,
+        file_path: PathBuf,
+        last_seen: Timestamp,
+    },
+}
+
+impl From<&[DisplayedDetection]> for LatestOpenDetection {
+    fn from(displayed_detections: &[DisplayedDetection]) -> Self {
+        displayed_detections
+            .iter()
+            .filter(|displayed_detection| detection_needs_attention(displayed_detection))
+            .map(|displayed_detection| &displayed_detection.stored_detection)
+            .max_by_key(|stored_detection| stored_detection.last_seen)
+            .map_or(Self::NoOpenDetection, |stored_detection| {
+                Self::OpenDetection {
+                    signature_name: stored_detection.signature_name.clone(),
+                    file_path: stored_detection.file_path.clone(),
+                    last_seen: stored_detection.last_seen,
+                }
+            })
+    }
+}
+
 pub fn detection_for_file<'detections>(
     displayed_detections: &'detections [DisplayedDetection],
     file_path: &Path,
@@ -352,6 +381,51 @@ mod detections_view_state_tests {
             },
             file_state: DetectedFileState::NoLongerThere,
         }
+    }
+
+    #[test]
+    fn the_latest_open_detection_is_the_last_seen_one_still_awaiting_a_decision() {
+        let present_file = DetectedFileState::Present {
+            access: FileAccess::BlockedOnAccess,
+            owner: FileOwner::CurrentUser,
+            live_facts: live_facts_owned_by(OwnerRelation::ViewingUser),
+        };
+        let older_detection = DisplayedDetection {
+            stored_detection: StoredDetection {
+                file_path: PathBuf::from("/home/user/Downloads/older.exe"),
+                ..stored_detection(1, DetectionState::Open)
+            },
+            file_state: present_file.clone(),
+        };
+        let newer_detection = DisplayedDetection {
+            stored_detection: StoredDetection {
+                file_path: PathBuf::from("/home/user/Downloads/newer.exe"),
+                last_seen: jiff::Timestamp::constant(9, 0),
+                ..stored_detection(2, DetectionState::Open)
+            },
+            file_state: present_file,
+        };
+        let vanished_detection = DisplayedDetection {
+            stored_detection: StoredDetection {
+                last_seen: jiff::Timestamp::constant(20, 0),
+                ..stored_detection(3, DetectionState::Open)
+            },
+            file_state: DetectedFileState::NoLongerThere,
+        };
+        assert_eq!(
+            LatestOpenDetection::from(
+                [older_detection, newer_detection, vanished_detection].as_slice()
+            ),
+            LatestOpenDetection::OpenDetection {
+                signature_name: "Win.Test-1".to_owned(),
+                file_path: PathBuf::from("/home/user/Downloads/newer.exe"),
+                last_seen: jiff::Timestamp::constant(9, 0),
+            }
+        );
+        assert_eq!(
+            LatestOpenDetection::from([listed_detection(4, "gone.exe")].as_slice()),
+            LatestOpenDetection::NoOpenDetection
+        );
     }
 
     fn incident_with_prompt_and_lookup(detection_id: i64) -> IncidentView {

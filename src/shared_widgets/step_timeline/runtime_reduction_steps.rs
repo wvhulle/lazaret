@@ -236,6 +236,8 @@ pub fn runtime_reduction_step<StepAction: StepActionButton>(
 
 #[cfg(test)]
 mod runtime_reduction_steps_tests {
+    use clamd_configuration::override_reports::OverrideLifetime;
+
     use super::*;
     use crate::{
         host_services::protection_evidence::protection_evidence_fixtures::english_formatters,
@@ -268,6 +270,7 @@ mod runtime_reduction_steps_tests {
             setting_key: setting_key.to_owned(),
             base_value: "yes".to_owned(),
             changed_value: "no".to_owned(),
+            override_lifetime: OverrideLifetime::Permanent,
         }
     }
 
