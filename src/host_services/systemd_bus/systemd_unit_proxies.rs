@@ -1,4 +1,4 @@
-use zbus::{proxy, zvariant::OwnedObjectPath};
+use zbus::{OwnedObjectPath, proxy};
 
 pub type ExecCommandRecord = (String, Vec<String>, bool, u64, u64, u64, u64, u32, i32, i32);
 

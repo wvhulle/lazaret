@@ -2,7 +2,7 @@ use std::{fs::File, io, os::unix::fs::OpenOptionsExt, path::Path};
 
 use bytesize::ByteSize;
 use sha2::{Digest, Sha256};
-use zbus::{Connection, proxy};
+use zbus::{Connection, fdo, proxy};
 
 use crate::{
     host_services::{
@@ -21,8 +21,6 @@ const ENGINE_HEURISTIC_PREFIXES: [&str; 2] = ["Heuristics.", "Heuristic."];
 const UNOFFICIAL_SUFFIX: &str = ".UNOFFICIAL";
 const APPLIED_ANSWER: &str = "applied";
 const RELOAD_PENDING_ANSWER: &str = "applied-reload-pending";
-const SERVICE_UNKNOWN_ERROR: &str = "org.freedesktop.DBus.Error.ServiceUnknown";
-const ACCESS_DENIED_ERROR: &str = "org.freedesktop.DBus.Error.AccessDenied";
 
 #[proxy(
     interface = "page.codeberg.wvhulle.Lazaret.ClamavAdmin",
@@ -148,16 +146,19 @@ fn outcome_of_answer(admin_service_answer: zbus::Result<String>) -> TrustOutcome
                 admin_service_answer: other_answer,
             })
         }
-        Err(zbus::Error::MethodError(error_name, _error_text, _reply))
-            if error_name.as_str() == SERVICE_UNKNOWN_ERROR =>
-        {
-            TrustOutcome::AdminServiceMissing
-        }
-        Err(zbus::Error::MethodError(error_name, _error_text, _reply))
-            if error_name.as_str() == ACCESS_DENIED_ERROR =>
-        {
-            TrustOutcome::AuthorizationRefused
-        }
+        Err(zbus::Error::FDO(fdo_error)) => match *fdo_error {
+            fdo::Error::ServiceUnknown(_) => TrustOutcome::AdminServiceMissing,
+            fdo::Error::AccessDenied(_) => TrustOutcome::AuthorizationRefused,
+            fdo::Error::Failed(admin_service_message)
+            | fdo::Error::InvalidArgs(admin_service_message) => {
+                TrustOutcome::TrustFailed(TrustChangeFailure::ReportedByAdminService {
+                    admin_service_message,
+                })
+            }
+            other_fdo_error => {
+                TrustOutcome::TrustFailed(zbus::Error::FDO(Box::new(other_fdo_error)).into())
+            }
+        },
         Err(zbus::Error::MethodError(_error_name, Some(admin_service_message), _reply)) => {
             TrustOutcome::TrustFailed(TrustChangeFailure::ReportedByAdminService {
                 admin_service_message,

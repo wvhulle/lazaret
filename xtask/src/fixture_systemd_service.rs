@@ -1,10 +1,8 @@
 use std::collections::BTreeMap;
 
 use zbus::{
-    blocking::{Connection, connection::Builder},
-    interface,
+    Connection, ObjectPath, OwnedObjectPath, connection::Builder, interface,
     object_server::SignalEmitter,
-    zvariant::{ObjectPath, OwnedObjectPath},
 };
 
 const SYSTEMD_BUS_NAME: &str = "org.freedesktop.systemd1";
@@ -173,7 +171,32 @@ impl FixtureTimer {
     }
 }
 
-pub fn serve_fixture_systemd(bus_address: &str) -> zbus::Result<Connection> {
+pub struct FixtureSystemd {
+    _fixture_connection: Connection,
+    _serving_runtime: tokio::runtime::Runtime,
+}
+
+pub fn serve_fixture_systemd(bus_address: &str) -> Result<FixtureSystemd, FixtureSystemdFailure> {
+    let serving_runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let fixture_connection = serving_runtime.block_on(fixture_systemd_connection(bus_address))?;
+    Ok(FixtureSystemd {
+        _fixture_connection: fixture_connection,
+        _serving_runtime: serving_runtime,
+    })
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum FixtureSystemdFailure {
+    #[error("the fixture systemd runtime could not start: {0}")]
+    RuntimeUnavailable(#[from] std::io::Error),
+    #[error("the fixture systemd could not serve on the session bus: {0}")]
+    ServingFailed(#[from] zbus::Error),
+}
+
+async fn fixture_systemd_connection(bus_address: &str) -> zbus::Result<Connection> {
     let service_paths = SERVICE_UNITS.map(|service_unit| {
         (
             service_unit.unit_name.to_owned(),
@@ -183,47 +206,51 @@ pub fn serve_fixture_systemd(bus_address: &str) -> zbus::Result<Connection> {
     let timer_paths =
         TIMER_UNITS.map(|timer_unit| (timer_unit.to_owned(), escaped_unit_path(timer_unit)));
     let known_unit_paths = service_paths.into_iter().chain(timer_paths).collect();
-    let connection = Builder::address(bus_address)?
-        .name(SYSTEMD_BUS_NAME)?
-        .serve_at(SYSTEMD_MANAGER_PATH, FixtureManager { known_unit_paths })?
-        .serve_at(
-            escaped_unit_path("not-found.unit"),
-            FixtureUnit {
-                load_state: "not-found",
-                active_state: "inactive",
-            },
-        )?
-        .build()?;
-    SERVICE_UNITS.iter().try_for_each(|service_unit| {
-        let unit_path = escaped_unit_path(service_unit.unit_name);
-        connection.object_server().at(
-            &unit_path,
-            FixtureUnit {
-                load_state: "loaded",
-                active_state: service_unit.active_state,
-            },
-        )?;
-        connection.object_server().at(
-            &unit_path,
-            FixtureService {
-                program_arguments: service_unit.program_arguments,
-            },
-        )?;
-        Ok::<(), zbus::Error>(())
-    })?;
-    TIMER_UNITS.iter().try_for_each(|timer_unit| {
-        let unit_path = escaped_unit_path(timer_unit);
-        connection.object_server().at(
-            &unit_path,
-            FixtureUnit {
-                load_state: "loaded",
-                active_state: "active",
-            },
-        )?;
-        connection.object_server().at(&unit_path, FixtureTimer)?;
-        Ok::<(), zbus::Error>(())
-    })?;
-    Ok(connection)
+    let service_builder = SERVICE_UNITS.iter().fold(
+        Builder::address(bus_address)
+            .name(SYSTEMD_BUS_NAME)
+            .serve_at(SYSTEMD_MANAGER_PATH, FixtureManager { known_unit_paths })
+            .serve_at(
+                escaped_unit_path("not-found.unit"),
+                FixtureUnit {
+                    load_state: "not-found",
+                    active_state: "inactive",
+                },
+            ),
+        |unit_builder, service_unit| {
+            let unit_path = escaped_unit_path(service_unit.unit_name);
+            unit_builder
+                .serve_at(
+                    unit_path.clone(),
+                    FixtureUnit {
+                        load_state: "loaded",
+                        active_state: service_unit.active_state,
+                    },
+                )
+                .serve_at(
+                    unit_path,
+                    FixtureService {
+                        program_arguments: service_unit.program_arguments,
+                    },
+                )
+        },
+    );
+    TIMER_UNITS
+        .iter()
+        .fold(service_builder, |unit_builder, timer_unit| {
+            let unit_path = escaped_unit_path(timer_unit);
+            unit_builder
+                .serve_at(
+                    unit_path.clone(),
+                    FixtureUnit {
+                        load_state: "loaded",
+                        active_state: "active",
+                    },
+                )
+                .serve_at(unit_path, FixtureTimer)
+        })
+        .build()
+        .await
 }
 
 #[cfg(test)]

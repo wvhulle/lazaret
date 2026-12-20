@@ -17,7 +17,7 @@ use gtk_scene_capture::{
 };
 
 use crate::{
-    fixture_systemd_service::serve_fixture_systemd,
+    fixture_systemd_service::{FixtureSystemd, serve_fixture_systemd},
     screenshot_fixtures::{ScreenshotFixtures, prepare_screenshot_fixtures},
     task_failure::TaskFailure,
 };
@@ -371,7 +371,7 @@ fn verify_fixtures_were_quarantined(
 
 struct PreparedSession {
     headless_session: HeadlessSwaySession,
-    _fixture_systemd: zbus::blocking::Connection,
+    _fixture_systemd: FixtureSystemd,
     screenshot_fixtures: ScreenshotFixtures,
 }
 

@@ -1,6 +1,6 @@
 use std::{collections::HashMap, time::Duration};
 
-use zbus::zvariant;
+use zbus::{OwnedVariant, Variant};
 
 use crate::vm_journeys::harness::{
     sway_windows::sway_windows,
@@ -83,32 +83,27 @@ pub fn wait_for_lazaret_window() {
     );
 }
 
-fn session_connection() -> zbus::blocking::Connection {
-    zbus::blocking::Connection::session().unwrap_or_else(|connection_failure| {
+fn session_connection() -> zbus::Connection {
+    zbus::block_on(zbus::Connection::session()).unwrap_or_else(|connection_failure| {
         panic!("the session bus could not be reached: {connection_failure}")
     })
 }
 
-fn activate_gtk_action(
-    object_path: &str,
-    action_name: &str,
-    action_parameters: Vec<zvariant::Value<'_>>,
-) {
-    session_connection()
-        .call_method(
-            Some(APPLICATION_BUS_NAME),
-            object_path,
-            Some(GTK_ACTIONS_INTERFACE),
-            "Activate",
-            &(
-                action_name,
-                action_parameters,
-                HashMap::<&str, zvariant::Value<'_>>::new(),
-            ),
-        )
-        .unwrap_or_else(|call_failure| {
-            panic!("activating the action {action_name} on {object_path} failed: {call_failure}")
-        });
+fn activate_gtk_action(object_path: &str, action_name: &str, action_parameters: Vec<Variant<'_>>) {
+    zbus::block_on(session_connection().call_method(
+        Some(APPLICATION_BUS_NAME),
+        object_path,
+        Some(GTK_ACTIONS_INTERFACE),
+        "Activate",
+        &(
+            action_name,
+            action_parameters,
+            HashMap::<&str, Variant<'_>>::new(),
+        ),
+    ))
+    .unwrap_or_else(|call_failure| {
+        panic!("activating the action {action_name} on {object_path} failed: {call_failure}")
+    });
 }
 
 pub fn activate_application_action(application_action: ApplicationAction) {
@@ -125,23 +120,22 @@ pub fn show_page(application_page: ApplicationPage) {
     activate_gtk_action(
         WINDOW_OBJECT_PATH,
         "show-page",
-        vec![zvariant::Value::from(application_page.page_name())],
+        vec![Variant::from(application_page.page_name())],
     );
 }
 
 fn tray_bus_name() -> Option<String> {
-    let listed_names: Vec<String> = session_connection()
-        .call_method(
-            Some("org.freedesktop.DBus"),
-            "/org/freedesktop/DBus",
-            Some("org.freedesktop.DBus"),
-            "ListNames",
-            &(),
-        )
-        .and_then(|listing_reply| listing_reply.body().deserialize())
-        .unwrap_or_else(|listing_failure| {
-            panic!("the session bus names could not be listed: {listing_failure}")
-        });
+    let listed_names: Vec<String> = zbus::block_on(session_connection().call_method(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        Some("org.freedesktop.DBus"),
+        "ListNames",
+        &(),
+    ))
+    .and_then(|listing_reply| listing_reply.body().deserialize())
+    .unwrap_or_else(|listing_failure| {
+        panic!("the session bus names could not be listed: {listing_failure}")
+    });
     listed_names
         .into_iter()
         .find(|listed_name| listed_name.contains("StatusNotifierItem"))
@@ -149,16 +143,15 @@ fn tray_bus_name() -> Option<String> {
 
 fn tray_status_value() -> Option<String> {
     let tray_name = tray_bus_name()?;
-    let status_reply = session_connection()
-        .call_method(
-            Some(tray_name.as_str()),
-            TRAY_ITEM_PATH,
-            Some("org.freedesktop.DBus.Properties"),
-            "Get",
-            &(TRAY_ITEM_INTERFACE, "Status"),
-        )
-        .ok()?;
-    let status_value: zvariant::OwnedValue = status_reply.body().deserialize().ok()?;
+    let status_reply = zbus::block_on(session_connection().call_method(
+        Some(tray_name.as_str()),
+        TRAY_ITEM_PATH,
+        Some("org.freedesktop.DBus.Properties"),
+        "Get",
+        &(TRAY_ITEM_INTERFACE, "Status"),
+    ))
+    .ok()?;
+    let status_value: OwnedVariant = status_reply.body().deserialize().ok()?;
     String::try_from(status_value).ok()
 }
 

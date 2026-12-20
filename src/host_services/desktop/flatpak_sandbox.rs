@@ -6,16 +6,13 @@ use std::{
 };
 
 use relm4::gtk::glib;
-use zbus::zvariant::Value;
+use zbus::{OwnedObjectPath, Variant, proxy};
 
 const FLATPAK_INFO_PATH: &str = "/.flatpak-info";
 const HOST_DATA_HOME_VARIABLE: &str = "HOST_XDG_DATA_HOME";
 const DEFAULT_DATA_HOME_IN_HOME: &str = ".local/share";
 const HOST_ROOT_IN_SANDBOX: &str = "/run/host";
 const FLATPAK_SPAWN_PROGRAM: &str = "flatpak-spawn";
-const PORTAL_BUS_NAME: &str = "org.freedesktop.portal.Desktop";
-const PORTAL_OBJECT_PATH: &str = "/org/freedesktop/portal/desktop";
-const BACKGROUND_PORTAL_INTERFACE: &str = "org.freedesktop.portal.Background";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SandboxKind {
@@ -170,26 +167,35 @@ pub fn sandboxed_launcher_words(application_id: &str) -> Vec<String> {
     ]
 }
 
+#[proxy(
+    interface = "org.freedesktop.portal.Background",
+    default_service = "org.freedesktop.portal.Desktop",
+    default_path = "/org/freedesktop/portal/desktop"
+)]
+trait BackgroundPortal {
+    fn request_background(
+        &self,
+        parent_window: &str,
+        request_options: HashMap<&str, Variant<'_>>,
+    ) -> zbus::Result<OwnedObjectPath>;
+}
+
 pub async fn request_background_autostart(autostart_enabled: bool) -> zbus::Result<()> {
     let session_connection = zbus::Connection::session().await?;
-    let mut request_options: HashMap<&str, Value<'_>> = HashMap::new();
-    request_options.insert(
-        "reason",
-        Value::from("Raise alerts when ClamAV detects malware"),
-    );
-    request_options.insert("autostart", Value::from(autostart_enabled));
-    request_options.insert(
-        "commandline",
-        Value::from(vec!["lazaret".to_owned(), "--background".to_owned()]),
-    );
-    session_connection
-        .call_method(
-            Some(PORTAL_BUS_NAME),
-            PORTAL_OBJECT_PATH,
-            Some(BACKGROUND_PORTAL_INTERFACE),
-            "RequestBackground",
-            &("", request_options),
-        )
+    let request_options = HashMap::from([
+        (
+            "reason",
+            Variant::from("Raise alerts when ClamAV detects malware"),
+        ),
+        ("autostart", Variant::from(autostart_enabled)),
+        (
+            "commandline",
+            Variant::from(vec!["lazaret".to_owned(), "--background".to_owned()]),
+        ),
+    ]);
+    BackgroundPortalProxy::new(&session_connection)
+        .await?
+        .request_background("", request_options)
         .await?;
     Ok(())
 }

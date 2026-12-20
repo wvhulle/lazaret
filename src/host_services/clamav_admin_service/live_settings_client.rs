@@ -9,7 +9,7 @@ use clamd_configuration::{
     tunable_record::{BaseSettings, LiveOverrides, TunableSettingName},
 };
 use jiff::Timestamp;
-use zbus::{Connection, proxy};
+use zbus::{Connection, fdo, proxy};
 
 use crate::{
     host_services::desktop::flatpak_sandbox::{SandboxKind, readable_host_path},
@@ -30,8 +30,6 @@ trait ClamavAdmin {
 
 const APPLIED_ANSWER: &str = "applied";
 const ROLLED_BACK_ANSWER: &str = "rolled-back";
-const SERVICE_UNKNOWN_ERROR: &str = "org.freedesktop.DBus.Error.ServiceUnknown";
-const ACCESS_DENIED_ERROR: &str = "org.freedesktop.DBus.Error.AccessDenied";
 pub const LIVE_OVERRIDES_PATH: &str = "/var/lib/lazaret/live-overrides.toml";
 pub use clamd_configuration::host_clamd_layout::BASE_CLAMD_CONFIG_PATH;
 
@@ -78,16 +76,17 @@ pub enum LiveChangeFailure {
 impl From<zbus::Error> for LiveChangeFailure {
     fn from(call_failure: zbus::Error) -> Self {
         match call_failure {
-            zbus::Error::MethodError(error_name, _error_message, _reply)
-                if error_name.as_str() == SERVICE_UNKNOWN_ERROR =>
-            {
-                Self::AdminServiceMissing
-            }
-            zbus::Error::MethodError(error_name, _error_message, _reply)
-                if error_name.as_str() == ACCESS_DENIED_ERROR =>
-            {
-                Self::AuthorizationRefused
-            }
+            zbus::Error::FDO(fdo_error) => match *fdo_error {
+                fdo::Error::ServiceUnknown(_) => Self::AdminServiceMissing,
+                fdo::Error::AccessDenied(_) => Self::AuthorizationRefused,
+                fdo::Error::Failed(admin_service_message)
+                | fdo::Error::InvalidArgs(admin_service_message) => Self::ReportedByAdminService {
+                    admin_service_message,
+                },
+                other_fdo_error => {
+                    Self::AdminServiceCallFailed(zbus::Error::FDO(Box::new(other_fdo_error)))
+                }
+            },
             zbus::Error::MethodError(_error_name, Some(admin_service_message), _reply) => {
                 Self::ReportedByAdminService {
                     admin_service_message,
@@ -177,9 +176,7 @@ fn live_tuning_from_answer(
             })
             .unwrap_or_default(),
         },
-        Err(zbus::Error::MethodError(error_name, _error_message, _reply))
-            if error_name.as_str() == SERVICE_UNKNOWN_ERROR =>
-        {
+        Err(zbus::Error::FDO(fdo_error)) if matches!(*fdo_error, fdo::Error::ServiceUnknown(_)) => {
             LiveTuning::AdminServiceNotInstalled
         }
         Err(call_failure) => LiveTuning::AdminServiceUnreachable(call_failure),
@@ -439,15 +436,15 @@ mod live_settings_client_tests {
         );
     }
 
+    const SERVICE_UNKNOWN_ERROR: &str = "org.freedesktop.DBus.Error.ServiceUnknown";
+    const ACCESS_DENIED_ERROR: &str = "org.freedesktop.DBus.Error.AccessDenied";
+
     fn admin_service_method_error(error_name: &str, error_message: &str) -> zbus::Error {
         let request_message = zbus::message::Message::method_call("/", "ApplyChanges")
-            .expect("method call")
             .destination("page.codeberg.wvhulle.Lazaret.ClamavAdmin")
-            .expect("destination")
             .build(&())
             .expect("request message");
         let error_reply = zbus::message::Message::error(&request_message.header(), error_name)
-            .expect("error reply")
             .build(&(error_message,))
             .expect("error message");
         zbus::Error::from(error_reply)

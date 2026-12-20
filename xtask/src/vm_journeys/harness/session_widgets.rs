@@ -50,16 +50,20 @@ pub fn in_expanded_row(widget_target: WidgetTarget, row_title: impl Into<String>
 }
 
 fn session_accessibility_address() -> zbus::Result<String> {
-    zbus::blocking::Connection::session()?
-        .call_method(
-            Some(ACCESSIBILITY_BUS_NAME),
-            ACCESSIBILITY_BUS_PATH,
-            Some(ACCESSIBILITY_BUS_NAME),
-            "GetAddress",
-            &(),
-        )?
-        .body()
-        .deserialize::<String>()
+    zbus::block_on(async {
+        zbus::Connection::session()
+            .await?
+            .call_method(
+                Some(ACCESSIBILITY_BUS_NAME),
+                ACCESSIBILITY_BUS_PATH,
+                Some(ACCESSIBILITY_BUS_NAME),
+                "GetAddress",
+                &(),
+            )
+            .await?
+            .body()
+            .deserialize::<String>()
+    })
 }
 
 fn session_wayland_socket() -> PathBuf {

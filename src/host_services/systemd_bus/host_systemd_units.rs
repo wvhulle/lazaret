@@ -4,7 +4,7 @@ use futures::{
     stream::{self, BoxStream},
 };
 use jiff::Timestamp;
-use zbus::{Connection, proxy::MethodFlags, zvariant::OwnedObjectPath};
+use zbus::{Connection, OwnedObjectPath, proxy::MethodFlags};
 
 use crate::host_services::systemd_bus::systemd_unit_proxies::{
     ExecCommandRecord, SystemdManagerProxy, SystemdServiceProxy, SystemdTimerProxy,
@@ -259,7 +259,7 @@ async fn read_unit_state_on(
     unit_path: &OwnedObjectPath,
 ) -> zbus::Result<UnitState> {
     let unit_proxy = SystemdUnitProxy::builder(bus_connection)
-        .path(unit_path)?
+        .path(unit_path)
         .build()
         .await?;
     Ok(parse_unit_state(
@@ -283,11 +283,11 @@ async fn read_loaded_service(
     unit_activity: UnitActivity,
 ) -> zbus::Result<ServiceUnitSnapshot> {
     let unit_proxy = SystemdUnitProxy::builder(system_bus.connection()?)
-        .path(unit_path)?
+        .path(unit_path)
         .build()
         .await?;
     let service_proxy = SystemdServiceProxy::builder(system_bus.connection()?)
-        .path(unit_path)?
+        .path(unit_path)
         .build()
         .await?;
     Ok(ServiceUnitSnapshot::LoadedService {
@@ -333,7 +333,7 @@ async fn read_loaded_timer(
     unit_activity: UnitActivity,
 ) -> zbus::Result<TimerUnitSnapshot> {
     let timer_proxy = SystemdTimerProxy::builder(bus_connection)
-        .path(unit_path)?
+        .path(unit_path)
         .build()
         .await?;
     Ok(TimerUnitSnapshot::LoadedTimer {
@@ -404,7 +404,7 @@ async fn start_unit_and_wait(
         .inner()
         .call_with_flags(
             START_UNIT_METHOD,
-            MethodFlags::AllowInteractiveAuth.into(),
+            MethodFlags::ALLOW_INTERACTIVE_AUTH,
             &(unit_name, JOB_REPLACE_MODE),
         )
         .await?
@@ -440,7 +440,7 @@ async fn signal_unit(
         .inner()
         .call_with_flags(
             KILL_UNIT_METHOD,
-            MethodFlags::AllowInteractiveAuth.into(),
+            MethodFlags::ALLOW_INTERACTIVE_AUTH,
             &(unit_name, KILL_EVERY_PROCESS, signal_number),
         )
         .await?;
@@ -509,7 +509,7 @@ async fn active_state_changes_of_unit(
 ) -> zbus::Result<BoxStream<'static, ()>> {
     let unit_path = unit_object_path(system_bus, unit_name).await?;
     let unit_proxy = SystemdUnitProxy::builder(system_bus.connection()?)
-        .path(unit_path)?
+        .path(unit_path)
         .build()
         .await?;
     Ok(unit_proxy
@@ -586,13 +586,10 @@ mod host_systemd_units_tests {
 
     fn method_error_reply(error_name: &str, error_message: &str) -> zbus::Error {
         let request_message = zbus::message::Message::method_call("/", START_UNIT_METHOD)
-            .expect("method call")
             .destination("org.freedesktop.systemd1")
-            .expect("destination")
             .build(&())
             .expect("request message");
         let error_reply = zbus::message::Message::error(&request_message.header(), error_name)
-            .expect("error reply")
             .build(&(error_message,))
             .expect("error message");
         zbus::Error::from(error_reply)

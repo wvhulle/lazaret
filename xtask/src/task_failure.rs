@@ -4,8 +4,8 @@ use std::{io, path::PathBuf, process::ExitStatus};
 pub enum TaskFailure {
     #[error("{0}")]
     SceneCaptureFailed(#[from] gtk_scene_capture::scene_capture_failure::SceneCaptureFailure),
-    #[error("the fixture systemd service failed: {0}")]
-    FixtureSystemdFailed(#[from] zbus::Error),
+    #[error("{0}")]
+    FixtureSystemdFailed(#[from] crate::fixture_systemd_service::FixtureSystemdFailure),
     #[error("{0}")]
     FakeInternetFailed(#[from] crate::vm_journeys::FakeInternetFailure),
     #[error("{0}")]

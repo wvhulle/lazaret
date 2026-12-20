@@ -6,7 +6,7 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UnixStream,
 };
-use zbus::{proxy, zvariant::OwnedObjectPath};
+use zbus::{OwnedObjectPath, proxy};
 
 const PING_REQUEST: &[u8] = b"zPING\0";
 const RELOAD_REQUEST: &[u8] = b"zRELOAD\0";
@@ -178,7 +178,6 @@ async fn unit_proxy_for<'bus>(
         .map_err(dbus_failure)?;
     SystemdUnitProxy::builder(bus_connection)
         .path(unit_path)
-        .map_err(dbus_failure)?
         .build()
         .await
         .map_err(dbus_failure)

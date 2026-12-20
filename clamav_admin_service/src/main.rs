@@ -20,7 +20,7 @@ use clamd_configuration::{
     protection_rules::ProtectionReduction,
 };
 use jiff::Timestamp;
-use zbus::{connection::Builder, fdo, interface, message::Header, zvariant::Value};
+use zbus::{Variant, connection::Builder, fdo, interface, message::Header};
 
 use crate::{
     admin_audit_journal::{
@@ -58,7 +58,7 @@ const ROLLED_BACK_ANSWER: &str = "rolled-back";
 const IDLE_EXIT_PAUSE: Duration = Duration::from_secs(60);
 const ROOT_USER_ID: u32 = 0;
 
-type PolkitSubject<'subject> = (&'subject str, HashMap<&'subject str, Value<'subject>>);
+type PolkitSubject<'subject> = (&'subject str, HashMap<&'subject str, Variant<'subject>>);
 
 fn changes_for_prompt(setting_changes: &SettingChanges) -> String {
     match setting_changes {
@@ -111,7 +111,7 @@ async fn caller_is_authorized(
         .map_err(|bus_failure| fdo::Error::Failed(bus_failure.to_string()))?;
     let subject: PolkitSubject<'_> = (
         "system-bus-name",
-        HashMap::from([("name", Value::from(caller_name))]),
+        HashMap::from([("name", Variant::from(caller_name))]),
     );
     let details = HashMap::from([(
         authorization_request.detail_key,
@@ -410,15 +410,15 @@ impl ClamavAdminService {
 
 async fn serve_clamav_admin_service() -> zbus::Result<()> {
     let admin_service_activity = Arc::new(AdminServiceActivity::default());
-    let _service_connection = Builder::system()?
-        .name(ADMIN_BUS_NAME)?
+    let _service_connection = Builder::system()
+        .name(ADMIN_BUS_NAME)
         .serve_at(
             ADMIN_OBJECT_PATH,
             ClamavAdminService {
                 settings_paths: SettingsPaths::on_this_host(),
                 admin_service_activity: Arc::clone(&admin_service_activity),
             },
-        )?
+        )
         .build()
         .await?;
     loop {

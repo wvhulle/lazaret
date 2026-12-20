@@ -22,9 +22,9 @@ sha2 = "0.10"
 tempfile = "3"
 thiserror = "2"
 unic-langid = "0.9"
-zbus = { version = "5.19", default-features = false, features = ["blocking-api", "tokio"] }
+zbus = { version = "6.8.0", default-features = false, features = ["tokio", "proxy", "service"] }
 gtk_scene_capture = { version = "0.1.0", path = "../gtk_scene_capture" }
-tokio = { version = "1.54.1", features = ["net", "rt", "time"] }
+tokio = { version = "1.54.1", features = ["net", "rt", "rt-multi-thread", "time"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query"] }
 axum-server = { version = "0.9.0", features = ["tls-rustls"] }
 multer = "3.1.0"
