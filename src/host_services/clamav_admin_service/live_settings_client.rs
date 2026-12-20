@@ -1,15 +1,22 @@
 use std::{collections::BTreeSet, fs, io, path::Path};
 
+use clamav_admin_proxy::{
+    AdminCallFailure, AdminRequestError, ClamavAdmin1Proxy, SettingValues, SettingValuesRefusal,
+    SettingsAnswer,
+};
 use clamd_configuration::{
-    clamd_conf_format::config_lines::{ClamdConfigLines, SettingLine},
+    clamd_conf_format::{
+        ClamdFormatError,
+        config_lines::{ClamdConfigLines, SettingLine},
+    },
     live_overrides::SettingChanges,
     merged_clamd_config::{requested_settings_in, tunable_settings_in},
     override_reports::{OverrideLifetime, change_reduction_from},
     protection_rules::ProtectionReduction,
-    tunable_record::{BaseSettings, LiveOverrides, TunableSettingName},
+    tunable_record::{BaseSettings, LiveOverrides, TunableSettingName, UnknownSettingName},
 };
 use jiff::Timestamp;
-use zbus::{Connection, fdo, proxy};
+use zbus::Connection;
 
 use crate::{
     host_services::desktop::flatpak_sandbox::{SandboxKind, readable_host_path},
@@ -17,19 +24,6 @@ use crate::{
     translated_messages::MessageCatalog,
 };
 
-#[proxy(
-    interface = "page.codeberg.wvhulle.Lazaret.ClamavAdmin",
-    default_service = "page.codeberg.wvhulle.Lazaret.ClamavAdmin",
-    default_path = "/page/codeberg/wvhulle/Lazaret/ClamavAdmin"
-)]
-trait ClamavAdmin {
-    fn get_tunable_settings(&self) -> zbus::Result<Vec<String>>;
-
-    fn apply_changes(&self, change_document: &str) -> zbus::Result<String>;
-}
-
-const APPLIED_ANSWER: &str = "applied";
-const ROLLED_BACK_ANSWER: &str = "rolled-back";
 pub const LIVE_OVERRIDES_PATH: &str = "/var/lib/lazaret/live-overrides.toml";
 pub use clamd_configuration::host_clamd_layout::BASE_CLAMD_CONFIG_PATH;
 
@@ -43,7 +37,7 @@ pub struct OverrideSetting {
 #[derive(Clone, Debug, PartialEq)]
 pub enum LiveTuning {
     AdminServiceNotInstalled,
-    AdminServiceUnreachable(zbus::Error),
+    AdminServiceUnreachable(AdminCallFailure),
     Available {
         tunable_settings: Vec<String>,
         active_overrides: Vec<OverrideSetting>,
@@ -59,46 +53,14 @@ pub enum LiveChangeOutcome {
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum LiveChangeFailure {
-    #[error("the ClamAV admin service answered with an unknown outcome: {admin_service_answer}")]
-    UnknownAdminServiceAnswer { admin_service_answer: String },
-    #[error("administrator authorization was not given")]
-    AuthorizationRefused,
-    #[error("the ClamAV admin service is not installed")]
-    AdminServiceMissing,
-    #[error("the ClamAV admin service reported: {admin_service_message}")]
-    ReportedByAdminService { admin_service_message: String },
-    #[error("the requested value can't be used: {request_problem}")]
-    InvalidRequest { request_problem: String },
     #[error(transparent)]
-    AdminServiceCallFailed(zbus::Error),
-}
-
-impl From<zbus::Error> for LiveChangeFailure {
-    fn from(call_failure: zbus::Error) -> Self {
-        match call_failure {
-            zbus::Error::FDO(fdo_error) => match *fdo_error {
-                fdo::Error::ServiceUnknown(_) => Self::AdminServiceMissing,
-                fdo::Error::AccessDenied(_) => Self::AuthorizationRefused,
-                fdo::Error::Failed(admin_service_message)
-                | fdo::Error::InvalidArgs(admin_service_message) => Self::ReportedByAdminService {
-                    admin_service_message,
-                },
-                other_fdo_error => {
-                    Self::AdminServiceCallFailed(zbus::Error::FDO(Box::new(other_fdo_error)))
-                }
-            },
-            zbus::Error::MethodError(_error_name, Some(admin_service_message), _reply) => {
-                Self::ReportedByAdminService {
-                    admin_service_message,
-                }
-            }
-            other_call_failure => Self::AdminServiceCallFailed(other_call_failure),
-        }
-    }
-}
-
-async fn admin_service_proxy() -> zbus::Result<ClamavAdminProxy<'static>> {
-    ClamavAdminProxy::new(&Connection::system().await?).await
+    AdminCallFailed(#[from] AdminCallFailure),
+    #[error("the requested value can't be written as a clamd setting: {0}")]
+    ValueNotWritable(#[from] ClamdFormatError),
+    #[error(transparent)]
+    SettingNameUnknown(#[from] UnknownSettingName),
+    #[error("the requested value can't be sent: {0}")]
+    SettingValuesRefused(#[from] SettingValuesRefusal),
 }
 
 fn config_lines_in(config_text: &str) -> ClamdConfigLines {
@@ -159,9 +121,9 @@ pub fn active_override_settings(
 
 fn live_tuning_from_answer(
     sandbox_kind: SandboxKind,
-    tunable_answer: zbus::Result<Vec<String>>,
+    tunable_answer: Result<Vec<String>, AdminRequestError>,
 ) -> LiveTuning {
-    match tunable_answer {
+    match tunable_answer.map_err(AdminCallFailure::from) {
         Ok(tunable_settings) => LiveTuning::Available {
             tunable_settings,
             active_overrides: read_stored_overrides(&readable_host_path(
@@ -176,9 +138,7 @@ fn live_tuning_from_answer(
             })
             .unwrap_or_default(),
         },
-        Err(zbus::Error::FDO(fdo_error)) if matches!(*fdo_error, fdo::Error::ServiceUnknown(_)) => {
-            LiveTuning::AdminServiceNotInstalled
-        }
+        Err(AdminCallFailure::AdminServiceUnavailable) => LiveTuning::AdminServiceNotInstalled,
         Err(call_failure) => LiveTuning::AdminServiceUnreachable(call_failure),
     }
 }
@@ -188,8 +148,8 @@ async fn live_tuning_on_bus(
     bus_connection: zbus::Result<Connection>,
 ) -> LiveTuning {
     let tunable_answer = async {
-        let clamav_admin_service = ClamavAdminProxy::new(&bus_connection?).await?;
-        clamav_admin_service.get_tunable_settings().await
+        let clamav_admin_service = ClamavAdmin1Proxy::new(&bus_connection?).await?;
+        clamav_admin_service.list_tunable_settings().await
     };
     live_tuning_from_answer(sandbox_kind, tunable_answer.await)
 }
@@ -198,50 +158,68 @@ pub async fn read_live_tuning(sandbox_kind: SandboxKind) -> LiveTuning {
     live_tuning_on_bus(sandbox_kind, Connection::system().await).await
 }
 
-pub fn outcome_from_admin_service_answer(admin_service_answer: &str) -> LiveChangeOutcome {
-    match admin_service_answer {
-        APPLIED_ANSWER => LiveChangeOutcome::SettingsApplied,
-        ROLLED_BACK_ANSWER => LiveChangeOutcome::PreviousRestored,
-        other_answer => {
-            LiveChangeOutcome::NothingChanged(LiveChangeFailure::UnknownAdminServiceAnswer {
-                admin_service_answer: other_answer.to_owned(),
-            })
+fn outcome_of_admin_answer(
+    admin_answer: Result<SettingsAnswer, AdminRequestError>,
+) -> LiveChangeOutcome {
+    match admin_answer {
+        Ok(SettingsAnswer::Applied) => LiveChangeOutcome::SettingsApplied,
+        Ok(SettingsAnswer::RolledBack) => LiveChangeOutcome::PreviousRestored,
+        Err(request_error) => {
+            LiveChangeOutcome::NothingChanged(AdminCallFailure::from(request_error).into())
         }
     }
 }
 
-fn outcome_of_admin_service_call(admin_service_answer: zbus::Result<String>) -> LiveChangeOutcome {
-    match admin_service_answer {
-        Ok(admin_service_answer) => outcome_from_admin_service_answer(&admin_service_answer),
-        Err(call_failure) => LiveChangeOutcome::NothingChanged(call_failure.into()),
+enum AdminSettingsCall {
+    SetSettings(SettingValues),
+    ResetSettings(Vec<String>),
+}
+
+impl TryFrom<&SettingChanges> for AdminSettingsCall {
+    type Error = SettingValuesRefusal;
+
+    fn try_from(setting_changes: &SettingChanges) -> Result<Self, Self::Error> {
+        Ok(match setting_changes {
+            SettingChanges::SetValues { setting_values } => {
+                Self::SetSettings(SettingValues::try_from(setting_values.as_ref())?)
+            }
+            SettingChanges::BackToSystem { setting_names } => {
+                Self::ResetSettings(setting_names.iter().map(ToString::to_string).collect())
+            }
+        })
+    }
+}
+
+async fn admin_answer_to(
+    settings_call: AdminSettingsCall,
+) -> Result<SettingsAnswer, AdminRequestError> {
+    let clamav_admin_service = ClamavAdmin1Proxy::new(&Connection::system().await?).await?;
+    match settings_call {
+        AdminSettingsCall::SetSettings(setting_values) => {
+            clamav_admin_service.set_settings(&setting_values).await
+        }
+        AdminSettingsCall::ResetSettings(setting_names) => {
+            clamav_admin_service.reset_settings(&setting_names).await
+        }
     }
 }
 
 async fn send_setting_changes(setting_changes: &SettingChanges) -> LiveChangeOutcome {
-    let change_document = match setting_changes.to_toml_text() {
-        Ok(change_document) => change_document,
-        Err(serialize_failure) => {
-            return LiveChangeOutcome::NothingChanged(LiveChangeFailure::InvalidRequest {
-                request_problem: serialize_failure.to_string(),
-            });
-        }
-    };
-    let admin_service_answer = async {
-        admin_service_proxy()
-            .await?
-            .apply_changes(&change_document)
-            .await
-    };
-    outcome_of_admin_service_call(admin_service_answer.await)
+    match AdminSettingsCall::try_from(setting_changes) {
+        Ok(settings_call) => outcome_of_admin_answer(admin_answer_to(settings_call).await),
+        Err(values_refusal) => LiveChangeOutcome::NothingChanged(values_refusal.into()),
+    }
 }
 
-fn request_lines(setting_key: &str, setting_values: &[String]) -> Result<ClamdConfigLines, String> {
+fn request_lines(
+    setting_key: &str,
+    setting_values: &[String],
+) -> Result<ClamdConfigLines, ClamdFormatError> {
     setting_values
         .iter()
         .map(|setting_value| {
             SettingLine::rendered(setting_key, setting_value)
                 .map(|setting_line| setting_line.line_text)
-                .map_err(|line_problem| line_problem.to_string())
         })
         .collect::<Result<Vec<_>, _>>()
         .map(|line_texts| config_lines_in(&line_texts.join("\n")))
@@ -256,9 +234,7 @@ pub async fn reset_live_settings(setting_keys: Vec<String>) -> LiveChangeOutcome
         Ok(setting_names) => {
             send_setting_changes(&SettingChanges::BackToSystem { setting_names }).await
         }
-        Err(unknown_name) => LiveChangeOutcome::NothingChanged(LiveChangeFailure::InvalidRequest {
-            request_problem: unknown_name.to_string(),
-        }),
+        Err(unknown_name) => LiveChangeOutcome::NothingChanged(unknown_name.into()),
     }
 }
 
@@ -266,11 +242,8 @@ pub async fn apply_live_change(
     setting_key: String,
     setting_values: Vec<String>,
 ) -> LiveChangeOutcome {
-    let requested_settings =
-        request_lines(&setting_key, &setting_values).and_then(|requested_lines| {
-            requested_settings_in(&requested_lines)
-                .map_err(|request_problem| request_problem.to_string())
-        });
+    let requested_settings = request_lines(&setting_key, &setting_values)
+        .and_then(|requested_lines| requested_settings_in(&requested_lines));
     match requested_settings {
         Ok(requested_settings) => {
             send_setting_changes(&SettingChanges::SetValues {
@@ -278,9 +251,7 @@ pub async fn apply_live_change(
             })
             .await
         }
-        Err(request_problem) => {
-            LiveChangeOutcome::NothingChanged(LiveChangeFailure::InvalidRequest { request_problem })
-        }
+        Err(format_error) => LiveChangeOutcome::NothingChanged(format_error.into()),
     }
 }
 
@@ -421,60 +392,30 @@ mod live_settings_client_tests {
     #[test]
     fn admin_service_answers_map_to_outcomes() {
         assert_eq!(
-            outcome_from_admin_service_answer("applied"),
+            outcome_of_admin_answer(Ok(SettingsAnswer::Applied)),
             LiveChangeOutcome::SettingsApplied
         );
         assert_eq!(
-            outcome_from_admin_service_answer("rolled-back"),
+            outcome_of_admin_answer(Ok(SettingsAnswer::RolledBack)),
             LiveChangeOutcome::PreviousRestored
         );
-        assert_eq!(
-            outcome_from_admin_service_answer("surprise"),
-            LiveChangeOutcome::NothingChanged(LiveChangeFailure::UnknownAdminServiceAnswer {
-                admin_service_answer: "surprise".to_owned(),
-            })
-        );
-    }
-
-    const SERVICE_UNKNOWN_ERROR: &str = "org.freedesktop.DBus.Error.ServiceUnknown";
-    const ACCESS_DENIED_ERROR: &str = "org.freedesktop.DBus.Error.AccessDenied";
-
-    fn admin_service_method_error(error_name: &str, error_message: &str) -> zbus::Error {
-        let request_message = zbus::message::Message::method_call("/", "ApplyChanges")
-            .destination("page.codeberg.wvhulle.Lazaret.ClamavAdmin")
-            .build(&())
-            .expect("request message");
-        let error_reply = zbus::message::Message::error(&request_message.header(), error_name)
-            .build(&(error_message,))
-            .expect("error message");
-        zbus::Error::from(error_reply)
     }
 
     #[test]
-    fn admin_service_errors_are_classified_by_their_dbus_name() {
+    fn admin_service_errors_keep_their_typed_variant() {
         assert_eq!(
-            outcome_of_admin_service_call(Err(admin_service_method_error(
-                ACCESS_DENIED_ERROR,
-                "Failed with NotAuthorized somewhere"
-            ))),
-            LiveChangeOutcome::NothingChanged(LiveChangeFailure::AuthorizationRefused)
+            outcome_of_admin_answer(Err(AdminRequestError::AuthorizationDismissed)),
+            LiveChangeOutcome::NothingChanged(LiveChangeFailure::AdminCallFailed(
+                AdminCallFailure::AdminServiceRefused(AdminRequestError::AuthorizationDismissed)
+            ))
         );
         assert_eq!(
-            outcome_of_admin_service_call(Err(admin_service_method_error(
-                SERVICE_UNKNOWN_ERROR,
-                "no such name"
-            ))),
-            LiveChangeOutcome::NothingChanged(LiveChangeFailure::AdminServiceMissing)
-        );
-        assert_eq!(
-            outcome_of_admin_service_call(Err(admin_service_method_error(
-                "org.freedesktop.DBus.Error.Failed",
-                "AccessDenied: the configuration files could not be updated"
-            ))),
-            LiveChangeOutcome::NothingChanged(LiveChangeFailure::ReportedByAdminService {
-                admin_service_message: "AccessDenied: the configuration files could not be updated"
-                    .to_owned(),
-            })
+            outcome_of_admin_answer(Err(AdminRequestError::ZBus(zbus::Error::FDO(Box::new(
+                zbus::fdo::Error::ServiceUnknown(clamav_admin_proxy::BUS_NAME.to_owned())
+            ))))),
+            LiveChangeOutcome::NothingChanged(LiveChangeFailure::AdminCallFailed(
+                AdminCallFailure::AdminServiceUnavailable
+            ))
         );
     }
 
@@ -488,7 +429,9 @@ mod live_settings_client_tests {
             .block_on(live_tuning_on_bus(sandbox_kind, unreachable_bus));
         assert!(matches!(
             live_tuning,
-            LiveTuning::AdminServiceUnreachable(zbus::Error::Address(_))
+            LiveTuning::AdminServiceUnreachable(AdminCallFailure::BusCallFailed(
+                zbus::Error::Address(_)
+            ))
         ));
     }
 }

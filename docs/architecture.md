@@ -103,7 +103,7 @@ sequenceDiagram
     participant Systemd as systemd
     participant Clamd as clamd
 
-    Settings->>Admin: setting changes (system bus)
+    Settings->>Admin: SetSettings or ResetSettings (system bus)
     Admin->>Admin: check types and the allowed settings
     Admin->>Polkit: authorize apply-settings
     Polkit-->>Admin: allowed after a password prompt
@@ -119,6 +119,9 @@ sequenceDiagram
 ```
 
 The admin service is started by D-Bus and authorizes each request with polkit, so the window is never trusted.
+
+- **Versioned interface**: the service owns `page.codeberg.wvhulle.Lazaret.ClamavAdmin` and serves `page.codeberg.wvhulle.Lazaret.ClamavAdmin1` at `/page/codeberg/wvhulle/Lazaret/ClamavAdmin1`. Settings travel as an `a{sv}` dictionary of typed values, answers as `applied`, `applied-reload-pending` or `rolled-back`, and each refusal as its own error name under `page.codeberg.wvhulle.Lazaret.ClamavAdmin.Error`, such as `AuthorizationDismissed` when the password prompt was closed.
+- **One request at a time**: requests are applied one after another, and the service exits only after a minute without any running request.
 
 - **Typed settings**: every tunable setting has the value type clamd expects, and a change is checked when it is read. Settings that run commands or change identity have no type at all, so no request can express them.
 - **Allowed settings**: only those in `/etc/lazaret/tunable-settings`.

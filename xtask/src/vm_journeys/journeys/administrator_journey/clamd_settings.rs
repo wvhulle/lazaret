@@ -1,5 +1,7 @@
 use std::{fs, io, os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
 
+use clamav_admin_proxy::{BUS_NAME, INTERFACE_NAME, OBJECT_PATH};
+
 use super::{LONG_WAIT, SHORT_WAIT};
 use crate::vm_journeys::harness::system_commands::{
     CommandOutcome, as_root, as_root_outcome, command_succeeds, root_file_text,
@@ -9,15 +11,14 @@ use crate::vm_journeys::harness::system_commands::{
 pub const MAX_THREADS: &str = "MaxThreads";
 pub const MERGED_CONFIG: &str = "/run/lazaret/clamd.conf";
 pub const OVERRIDES_FILE: &str = "/var/lib/lazaret/live-overrides.toml";
-const ADMIN_BUS_NAME: &str = "page.codeberg.wvhulle.Lazaret.ClamavAdmin";
-const ADMIN_OBJECT_PATH: &str = "/page/codeberg/wvhulle/Lazaret/ClamavAdmin";
 const SESSION_CALL_FINISHED: &str = "session call finished";
 const SESSION_CALL_WAIT: Duration = Duration::from_secs(240);
 
 pub enum SettingsChange<'setting> {
     SetValue {
         setting_name: &'setting str,
-        toml_value: &'setting str,
+        value_signature: &'setting str,
+        value_text: &'setting str,
     },
     BackToSystem {
         setting_name: &'setting str,
@@ -25,17 +26,21 @@ pub enum SettingsChange<'setting> {
 }
 
 impl SettingsChange<'_> {
-    fn change_document(&self) -> String {
+    fn method_arguments(&self) -> Vec<&str> {
         match self {
             Self::SetValue {
                 setting_name,
-                toml_value,
-            } => format!(
-                "change = \"set-values\"\n\n[setting_values]\n{setting_name} = {toml_value}\n"
-            ),
-            Self::BackToSystem { setting_name } => {
-                format!("change = \"back-to-system\"\nsetting_names = [\"{setting_name}\"]\n")
-            }
+                value_signature,
+                value_text,
+            } => vec![
+                "SetSettings",
+                "a{sv}",
+                "1",
+                setting_name,
+                value_signature,
+                value_text,
+            ],
+            Self::BackToSystem { setting_name } => vec!["ResetSettings", "as", "1", setting_name],
         }
     }
 
@@ -43,15 +48,13 @@ impl SettingsChange<'_> {
         [
             "--timeout=400",
             "call",
-            ADMIN_BUS_NAME,
-            ADMIN_OBJECT_PATH,
-            ADMIN_BUS_NAME,
-            "ApplyChanges",
-            "s",
+            BUS_NAME,
+            OBJECT_PATH,
+            INTERFACE_NAME,
         ]
         .into_iter()
+        .chain(self.method_arguments())
         .map(str::to_owned)
-        .chain(std::iter::once(self.change_document()))
         .collect()
     }
 }
@@ -93,17 +96,18 @@ fn write_session_call_script(settings_change: &SettingsChange<'_>) -> io::Result
     fs::create_dir_all(&call_directory)?;
     let answer_path = call_directory.join("answer");
     let script_path = call_directory.join("apply.sh");
-    let document_path = call_directory.join("change.toml");
     let _stale_answer = fs::remove_file(&answer_path);
-    fs::write(&document_path, settings_change.change_document())?;
-    let busctl_arguments = settings_change.call_arguments();
-    let quoted_prefix = busctl_arguments[..busctl_arguments.len() - 1].join(" ");
+    let quoted_arguments = settings_change
+        .call_arguments()
+        .iter()
+        .map(|call_argument| format!("'{call_argument}'"))
+        .collect::<Vec<_>>()
+        .join(" ");
     fs::write(
         &script_path,
         format!(
-            "#!/bin/sh\n(busctl {quoted_prefix} \"$(cat {document})\" 2>&1; echo \
-             '{SESSION_CALL_FINISHED}') > {answer}\n",
-            document = document_path.display(),
+            "#!/bin/sh\n(busctl {quoted_arguments} 2>&1; echo '{SESSION_CALL_FINISHED}') > \
+             {answer}\n",
             answer = answer_path.display()
         ),
     )?;

@@ -9,15 +9,20 @@ publish = false
 enum_variant_names = "allow"
 
 [package.metadata.cargo-machete]
-ignored = ["lazaret-clamd-configuration"]
+ignored = ["lazaret-clamav-admin-proxy", "lazaret-clamd-configuration"]
 
 [dependencies]
 futures = "0.3.34"
+lazaret-clamav-admin-proxy = { version = "0.1.0", path = "../clamav_admin_proxy" }
 jiff = { version = "0.2.39", default-features = false, features = ["serde", "std"] }
 lazaret-clamd-configuration = { version = "0.1.0", path = "../clamd_configuration" }
 rustix = { version = "1", features = ["fs"] }
 tempfile = "3"
 thiserror = "2"
-tokio = { version = "1.54", features = ["io-util", "macros", "net", "rt", "time"] }
+tokio = { version = "1.54", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 toml = "1.1"
 zbus = { version = "6.8.0", default-features = false, features = ["tokio", "proxy", "service"] }
+zbus_polkit = { version = "7.1.0", default-features = false, features = ["tokio"] }
+
+[dev-dependencies]
+zbus = { version = "6.8.0", default-features = false, features = ["tokio", "proxy", "service", "p2p"] }

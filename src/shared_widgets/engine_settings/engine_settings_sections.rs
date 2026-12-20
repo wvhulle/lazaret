@@ -1,6 +1,9 @@
 use std::rc::Rc;
 
-use clamd_configuration::protection_rules::ProtectionReduction;
+use clamav_admin_proxy::{AdminCallFailure, AdminRequestError, SettingValuesRefusal};
+use clamd_configuration::{
+    clamd_conf_format::ClamdFormatError, protection_rules::ProtectionReduction,
+};
 use relm4::{
     Component, ComponentController, ComponentParts, ComponentSender, Controller, adw,
     adw::prelude::*, gtk, gtk::glib, prelude::FactoryVecDeque,
@@ -8,9 +11,13 @@ use relm4::{
 
 use crate::{
     host_services::{
-        clamav_admin_service::live_settings_client::{
-            LiveChangeFailure, LiveChangeOutcome, LiveTuning, OverrideSetting, apply_live_change,
-            change_confirmation_text, change_effect, read_live_tuning, reset_live_settings,
+        clamav_admin_service::{
+            admin_failure_reasons::admin_failure_reason,
+            live_settings_client::{
+                LiveChangeFailure, LiveChangeOutcome, LiveTuning, OverrideSetting,
+                apply_live_change, change_confirmation_text, change_effect, read_live_tuning,
+                reset_live_settings,
+            },
         },
         clamav_config::{
             clamav_host_config::{
@@ -343,21 +350,68 @@ fn live_change_failure_text(
         )
     };
     match change_failure {
-        LiveChangeFailure::AuthorizationRefused => {
-            translated_messages::widgets::authorization_refused(message_catalog)
-        }
-        LiveChangeFailure::AdminServiceMissing => {
+        LiveChangeFailure::AdminCallFailed(AdminCallFailure::AdminServiceUnavailable) => {
             translated_messages::widgets::admin_service_missing(message_catalog)
         }
-        LiveChangeFailure::UnknownAdminServiceAnswer {
-            admin_service_answer,
-        } => change_not_made(admin_service_answer),
-        LiveChangeFailure::ReportedByAdminService {
-            admin_service_message,
-        } => change_not_made(admin_service_message),
-        LiveChangeFailure::InvalidRequest { request_problem } => change_not_made(request_problem),
-        LiveChangeFailure::AdminServiceCallFailed(call_failure) => {
-            change_not_made(&call_failure.to_string())
+        LiveChangeFailure::AdminCallFailed(AdminCallFailure::AdminServiceRefused(
+            AdminRequestError::AuthorizationRefused,
+        )) => translated_messages::widgets::authorization_refused(message_catalog),
+        LiveChangeFailure::AdminCallFailed(AdminCallFailure::AdminServiceRefused(
+            AdminRequestError::AuthorizationDismissed,
+        )) => translated_messages::widgets::authorization_dismissed(message_catalog),
+        LiveChangeFailure::AdminCallFailed(call_failure) => {
+            change_not_made(&admin_failure_reason(message_catalog, call_failure))
+        }
+        LiveChangeFailure::ValueNotWritable(format_error) => {
+            change_not_made(&format_error_reason(message_catalog, format_error))
+        }
+        LiveChangeFailure::SettingNameUnknown(unknown_name) => {
+            change_not_made(&translated_messages::widgets::request_unknown_setting(
+                message_catalog,
+                &unknown_name.setting_name,
+            ))
+        }
+        LiveChangeFailure::SettingValuesRefused(SettingValuesRefusal::SettingNotTunable) => {
+            change_not_made(
+                &translated_messages::host::admin_refusal_setting_not_tunable(message_catalog),
+            )
+        }
+        LiveChangeFailure::SettingValuesRefused(
+            SettingValuesRefusal::SettingsNotEncodable(_)
+            | SettingValuesRefusal::SettingsNotATable
+            | SettingValuesRefusal::ValueKindUnsupported
+            | SettingValuesRefusal::ValueListNotSendable(_)
+            | SettingValuesRefusal::SettingValueInvalid(_),
+        ) => change_not_made(&translated_messages::widgets::request_value_unusable(
+            message_catalog,
+        )),
+    }
+}
+
+fn format_error_reason(
+    message_catalog: &MessageCatalog,
+    format_error: &ClamdFormatError,
+) -> String {
+    match format_error {
+        ClamdFormatError::RepeatedSetting { setting_name } => {
+            translated_messages::widgets::request_repeated_setting(message_catalog, setting_name)
+        }
+        ClamdFormatError::InvalidValue {
+            setting_name,
+            setting_value,
+        } => translated_messages::widgets::request_invalid_value(
+            message_catalog,
+            setting_value,
+            setting_name,
+        ),
+        ClamdFormatError::LineTooLong { setting_name } => {
+            translated_messages::widgets::request_line_too_long(message_catalog, setting_name)
+        }
+        ClamdFormatError::UnknownSetting { setting_name } => {
+            translated_messages::widgets::request_unknown_setting(message_catalog, setting_name)
+        }
+        ClamdFormatError::Message(_) => {
+            translated_messages::widgets::request_value_unusable(message_catalog)
         }
     }
 }
@@ -1265,6 +1319,30 @@ mod engine_settings_sections_tests {
     }
 
     #[test]
+    fn local_request_problems_are_described_from_their_typed_errors() {
+        let message_catalog = &crate::translated_messages::english_catalog();
+        assert_eq!(
+            live_change_failure_text(
+                message_catalog,
+                &LiveChangeFailure::ValueNotWritable(ClamdFormatError::InvalidValue {
+                    setting_name: "MaxThreads".to_owned(),
+                    setting_value: "many".to_owned(),
+                })
+            ),
+            "The change was not made: many is not a valid value for MaxThreads"
+        );
+        assert_eq!(
+            live_change_failure_text(
+                message_catalog,
+                &LiveChangeFailure::SettingValuesRefused(
+                    SettingValuesRefusal::ValueKindUnsupported
+                )
+            ),
+            "The change was not made: the value can't be used for this setting"
+        );
+    }
+
+    #[test]
     fn every_settings_notice_describes_its_own_toast() {
         let message_catalog = &crate::translated_messages::english_catalog();
         assert_eq!(
@@ -1278,7 +1356,9 @@ mod engine_settings_sections_tests {
             describe_engine_settings_notice(
                 message_catalog,
                 &EngineSettingsNotice::LiveChangeReported(LiveChangeOutcome::NothingChanged(
-                    LiveChangeFailure::AuthorizationRefused
+                    LiveChangeFailure::AdminCallFailed(AdminCallFailure::AdminServiceRefused(
+                        AdminRequestError::AuthorizationRefused
+                    ))
                 ))
             ),
             "Nothing changed without your password"

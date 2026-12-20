@@ -83,7 +83,7 @@ let
     inherit src;
     pname = "lazaret-clamav-admin";
     version = "0.1.0";
-    cargoExtraArgs = "--locked --package lazaret-clamav-admin";
+    cargoExtraArgs = "--locked --package lazaret-clamav-admin --package lazaret-clamav-admin-proxy";
     strictDeps = true;
     meta = {
       description = "Validates and applies runtime ClamAV setting changes for Lazaret";

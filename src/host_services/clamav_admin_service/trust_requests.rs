@@ -1,12 +1,14 @@
 use std::{fs::File, io, os::unix::fs::OpenOptionsExt, path::Path};
 
 use bytesize::ByteSize;
+use clamav_admin_proxy::{AdminCallFailure, AdminRequestError, ClamavAdmin1Proxy, TrustAnswer};
 use sha2::{Digest, Sha256};
-use zbus::{Connection, fdo, proxy};
+use zbus::Connection;
 
 use crate::{
     host_services::{
         activity_history::activity_history_database::{ActivityHistory, ActivityHistoryFailure},
+        clamav_admin_service::admin_failure_reasons::admin_failure_reason,
         clamav_scanner::scanner_output_parser::sanitize_scanner_line,
         desktop::{
             application_directories::application_data_directory, flatpak_sandbox::SandboxKind,
@@ -19,22 +21,6 @@ use crate::{
 
 const ENGINE_HEURISTIC_PREFIXES: [&str; 2] = ["Heuristics.", "Heuristic."];
 const UNOFFICIAL_SUFFIX: &str = ".UNOFFICIAL";
-const APPLIED_ANSWER: &str = "applied";
-const RELOAD_PENDING_ANSWER: &str = "applied-reload-pending";
-
-#[proxy(
-    interface = "page.codeberg.wvhulle.Lazaret.ClamavAdmin",
-    default_service = "page.codeberg.wvhulle.Lazaret.ClamavAdmin",
-    default_path = "/page/codeberg/wvhulle/Lazaret/ClamavAdmin"
-)]
-trait DetectionTrustAdmin {
-    fn trust_file(&self, sha256_hex: &str, file_size: u64) -> zbus::Result<String>;
-
-    fn forget_trusted_file(&self, sha256_hex: &str) -> zbus::Result<String>;
-
-    fn stop_ignoring_signature(&self, signature_name: &str) -> zbus::Result<String>;
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FileFingerprint {
     pub sha256_hex: String,
@@ -89,19 +75,13 @@ pub enum TrustOutcome {
     RecordedForThisUser,
     TrustApplied,
     AppliedReloadPending,
-    AuthorizationRefused,
-    AdminServiceMissing,
     TrustFailed(TrustChangeFailure),
 }
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum TrustChangeFailure {
-    #[error("the ClamAV admin service answered with an unknown outcome: {admin_service_answer}")]
-    UnknownAdminServiceAnswer { admin_service_answer: String },
-    #[error("the ClamAV admin service reported: {admin_service_message}")]
-    ReportedByAdminService { admin_service_message: String },
     #[error(transparent)]
-    AdminServiceCallFailed(#[from] zbus::Error),
+    AdminCallFailed(#[from] AdminCallFailure),
     #[error("the trust list in your history could not be changed: {store_failure_text}")]
     UserTrustNotRecorded { store_failure_text: String },
 }
@@ -135,36 +115,13 @@ pub fn signature_can_be_ignored(detected_signature_name: &str) -> bool {
             .any(|heuristic_prefix| signature_name.starts_with(heuristic_prefix))
 }
 
-fn outcome_of_answer(admin_service_answer: zbus::Result<String>) -> TrustOutcome {
-    match admin_service_answer {
-        Ok(answer_text) if answer_text == APPLIED_ANSWER => TrustOutcome::TrustApplied,
-        Ok(answer_text) if answer_text == RELOAD_PENDING_ANSWER => {
-            TrustOutcome::AppliedReloadPending
+fn outcome_of_answer(trust_answer: Result<TrustAnswer, AdminRequestError>) -> TrustOutcome {
+    match trust_answer {
+        Ok(TrustAnswer::Applied) => TrustOutcome::TrustApplied,
+        Ok(TrustAnswer::AppliedReloadPending) => TrustOutcome::AppliedReloadPending,
+        Err(request_error) => {
+            TrustOutcome::TrustFailed(AdminCallFailure::from(request_error).into())
         }
-        Ok(other_answer) => {
-            TrustOutcome::TrustFailed(TrustChangeFailure::UnknownAdminServiceAnswer {
-                admin_service_answer: other_answer,
-            })
-        }
-        Err(zbus::Error::FDO(fdo_error)) => match *fdo_error {
-            fdo::Error::ServiceUnknown(_) => TrustOutcome::AdminServiceMissing,
-            fdo::Error::AccessDenied(_) => TrustOutcome::AuthorizationRefused,
-            fdo::Error::Failed(admin_service_message)
-            | fdo::Error::InvalidArgs(admin_service_message) => {
-                TrustOutcome::TrustFailed(TrustChangeFailure::ReportedByAdminService {
-                    admin_service_message,
-                })
-            }
-            other_fdo_error => {
-                TrustOutcome::TrustFailed(zbus::Error::FDO(Box::new(other_fdo_error)).into())
-            }
-        },
-        Err(zbus::Error::MethodError(_error_name, Some(admin_service_message), _reply)) => {
-            TrustOutcome::TrustFailed(TrustChangeFailure::ReportedByAdminService {
-                admin_service_message,
-            })
-        }
-        Err(call_failure) => TrustOutcome::TrustFailed(call_failure.into()),
     }
 }
 
@@ -253,8 +210,7 @@ fn trust_route(trust_choice: &TrustChoice) -> TrustRoute<'_> {
 
 async fn call_admin_service(admin_trust_call: AdminTrustCall<'_>) -> TrustOutcome {
     let admin_service_answer = async {
-        let trust_admin_service =
-            DetectionTrustAdminProxy::new(&Connection::system().await?).await?;
+        let trust_admin_service = ClamavAdmin1Proxy::new(&Connection::system().await?).await?;
         match admin_trust_call {
             AdminTrustCall::TrustFile {
                 sha256_hex,
@@ -317,33 +273,27 @@ pub fn trust_outcome_text(
         TrustOutcome::AppliedReloadPending => {
             translated_messages::host::applied_reload_pending(message_catalog)
         }
-        TrustOutcome::AuthorizationRefused => {
-            translated_messages::host::authorization_refused_outcome(message_catalog)
+        TrustOutcome::TrustFailed(TrustChangeFailure::AdminCallFailed(
+            AdminCallFailure::AdminServiceUnavailable,
+        )) => translated_messages::host::admin_service_missing(message_catalog),
+        TrustOutcome::TrustFailed(TrustChangeFailure::AdminCallFailed(
+            AdminCallFailure::AdminServiceRefused(AdminRequestError::AuthorizationRefused),
+        )) => translated_messages::host::authorization_refused_outcome(message_catalog),
+        TrustOutcome::TrustFailed(TrustChangeFailure::AdminCallFailed(
+            AdminCallFailure::AdminServiceRefused(AdminRequestError::AuthorizationDismissed),
+        )) => translated_messages::host::authorization_dismissed_outcome(message_catalog),
+        TrustOutcome::TrustFailed(TrustChangeFailure::AdminCallFailed(call_failure)) => {
+            translated_messages::host::trust_failed(
+                message_catalog,
+                admin_failure_reason(message_catalog, call_failure),
+            )
         }
-        TrustOutcome::AdminServiceMissing => {
-            translated_messages::host::admin_service_missing(message_catalog)
-        }
-        TrustOutcome::TrustFailed(change_failure) => translated_messages::host::trust_failed(
+        TrustOutcome::TrustFailed(TrustChangeFailure::UserTrustNotRecorded {
+            store_failure_text,
+        }) => translated_messages::host::trust_failed(
             message_catalog,
-            trust_change_failure_text(change_failure),
+            sanitize_scanner_line(store_failure_text),
         ),
-    }
-}
-
-fn trust_change_failure_text(change_failure: &TrustChangeFailure) -> String {
-    match change_failure {
-        TrustChangeFailure::UnknownAdminServiceAnswer {
-            admin_service_answer,
-        } => sanitize_scanner_line(admin_service_answer),
-        TrustChangeFailure::ReportedByAdminService {
-            admin_service_message,
-        } => sanitize_scanner_line(admin_service_message),
-        TrustChangeFailure::AdminServiceCallFailed(call_failure) => {
-            sanitize_scanner_line(&call_failure.to_string())
-        }
-        TrustChangeFailure::UserTrustNotRecorded { store_failure_text } => {
-            sanitize_scanner_line(store_failure_text)
-        }
     }
 }
 
@@ -373,6 +323,35 @@ mod trust_requests_tests {
         let link_path = link_directory.path().join("link");
         std::os::unix::fs::symlink(&target_file, &link_path).unwrap();
         assert!(fingerprint_file(&link_path).is_err());
+    }
+
+    #[test]
+    fn admin_answers_and_refusals_become_typed_outcomes() {
+        assert_eq!(
+            outcome_of_answer(Ok(TrustAnswer::AppliedReloadPending)),
+            TrustOutcome::AppliedReloadPending
+        );
+        assert_eq!(
+            outcome_of_answer(Err(AdminRequestError::FileHashInvalid)),
+            TrustOutcome::TrustFailed(TrustChangeFailure::AdminCallFailed(
+                AdminCallFailure::AdminServiceRefused(AdminRequestError::FileHashInvalid)
+            ))
+        );
+        let message_catalog = &crate::translated_messages::english_catalog();
+        assert_eq!(
+            trust_outcome_text(
+                message_catalog,
+                &outcome_of_answer(Err(AdminRequestError::AuthorizationRefused))
+            ),
+            "Nothing changed without your password"
+        );
+        assert_eq!(
+            trust_outcome_text(
+                message_catalog,
+                &outcome_of_answer(Err(AdminRequestError::AuthorizationDismissed))
+            ),
+            "Nothing changed: the password prompt was closed"
+        );
     }
 
     #[test]

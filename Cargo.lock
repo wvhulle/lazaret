@@ -2439,6 +2439,7 @@ dependencies = [
  "inotify",
  "jiff 0.2.39",
  "ksni",
+ "lazaret-clamav-admin-proxy",
  "lazaret-clamd-configuration",
  "lazaret-translation-codegen",
  "libc",
@@ -2471,11 +2472,24 @@ version = "0.1.0"
 dependencies = [
  "futures",
  "jiff 0.2.39",
+ "lazaret-clamav-admin-proxy",
  "lazaret-clamd-configuration",
  "rustix",
  "tempfile",
  "thiserror",
  "tokio",
+ "toml",
+ "zbus 6.8.0",
+ "zbus_polkit",
+]
+
+[[package]]
+name = "lazaret-clamav-admin-proxy"
+version = "0.1.0"
+dependencies = [
+ "lazaret-clamd-configuration",
+ "serde",
+ "thiserror",
  "toml",
  "zbus 6.8.0",
 ]
@@ -4447,6 +4461,7 @@ dependencies = [
  "futures-util",
  "gtk_scene_capture",
  "hex",
+ "lazaret-clamav-admin-proxy",
  "lazaret-translation-codegen",
  "libsqlite3-sys",
  "md-5",
@@ -4608,6 +4623,20 @@ dependencies = [
  "serde",
  "winnow",
  "zvariant",
+]
+
+[[package]]
+name = "zbus_polkit"
+version = "7.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "67f1fbcf40945f15794d65abbf380bf84e9d165fa5b4691f3cadf1726e68b361"
+dependencies = [
+ "bitflags 2.13.2",
+ "serde",
+ "serde_repr",
+ "static_assertions",
+ "zbus 6.8.0",
+ "zcheapstr",
 ]
 
 [[package]]

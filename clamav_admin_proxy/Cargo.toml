@@ -1,0 +1,22 @@
+[package]
+name = "lazaret-clamav-admin-proxy"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+name = "clamav_admin_proxy"
+
+[lints.clippy]
+enum_variant_names = "allow"
+
+[dependencies]
+lazaret-clamd-configuration = { version = "0.1.0", path = "../clamd_configuration" }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+toml = "1.1"
+zbus = { version = "6.8.0", default-features = false, features = ["tokio", "proxy"] }
+
+[package.metadata.cargo-machete]
+ignored = ["lazaret-clamd-configuration"]

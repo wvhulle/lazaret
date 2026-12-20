@@ -110,7 +110,8 @@ pub fn user_change_asks_for_password_and_applies() {
     announce_step("a user change asks for a password, shows the change, and applies");
     let apply_call = start_apply_in_session(&SettingsChange::SetValue {
         setting_name: MAX_THREADS,
-        toml_value: "7",
+        value_signature: "x",
+        value_text: "7",
     });
     answer_password_prompt(SAMPLE_PASSWORD);
     let call_answer = answer_of(apply_call);
@@ -126,7 +127,8 @@ pub fn second_change_asks_for_password_again() {
     announce_step("authorization is not retained, so a second change asks again");
     let apply_call = start_apply_in_session(&SettingsChange::SetValue {
         setting_name: MAX_THREADS,
-        toml_value: "9",
+        value_signature: "x",
+        value_text: "9",
     });
     dismiss_password_prompt();
     let call_answer = answer_of(apply_call);
@@ -142,22 +144,25 @@ pub fn second_change_asks_for_password_again() {
 
 pub fn protected_and_unlisted_settings_are_refused() {
     announce_step("protected and unlisted settings are refused by the admin service");
-    for (setting_name, toml_value) in [
-        ("VirusEvent", "\"/bin/sh\""),
-        ("User", "\"root\""),
-        ("MaxFileSize", "\"1M\""),
-        (MAX_THREADS, "\"many\""),
-    ] {
+    [
+        ("VirusEvent", "/bin/sh"),
+        ("User", "root"),
+        ("MaxFileSize", "1M"),
+        (MAX_THREADS, "many"),
+    ]
+    .into_iter()
+    .for_each(|(setting_name, value_text)| {
         let refused_outcome = apply_as_root(&SettingsChange::SetValue {
             setting_name,
-            toml_value,
+            value_signature: "s",
+            value_text,
         });
         assert!(
             !refused_outcome.exit_status.success(),
             "{setting_name} was accepted: {}",
             refused_outcome.combined_output
         );
-    }
+    });
     let merged = merged_config();
     assert!(
         !merged.contains("VirusEvent")
@@ -200,7 +205,8 @@ pub fn failed_restart_restores_previous_settings() {
     merge_again();
     let rollback_outcome = apply_as_root(&SettingsChange::SetValue {
         setting_name: MAX_THREADS,
-        toml_value: "3",
+        value_signature: "x",
+        value_text: "3",
     });
     assert_applied(&rollback_outcome, "rolled-back");
     assert!(
@@ -218,7 +224,8 @@ pub fn protection_reduction_ends_on_its_own() {
     announce_step("a change that reduces protection ends on its own");
     let reduction_outcome = apply_as_root(&SettingsChange::SetValue {
         setting_name: "DetectPUA",
-        toml_value: "false",
+        value_signature: "b",
+        value_text: "false",
     });
     assert_applied(&reduction_outcome, "applied");
     let overrides = stored_overrides();
