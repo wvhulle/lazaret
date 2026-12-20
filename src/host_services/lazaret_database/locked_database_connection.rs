@@ -80,12 +80,12 @@ where
 {
     let access_lock = wait_for_file_lock(&database_access_lock_path(database_path))?;
     pin_database_file(database_path)?;
+    secure_database_files(database_path);
     let database_text_path = database_path.to_str().ok_or(DatabasePathNotUtf8)?;
     let mut sqlite_connection = SqliteConnection::establish(database_text_path)?;
     sqlite_connection.batch_execute(CONNECTION_PRAGMAS)?;
     apply_pending_migrations(&mut sqlite_connection, LAZARET_MIGRATIONS)?;
     sqlite_connection.batch_execute("PRAGMA journal_mode = WAL")?;
-    secure_database_files(database_path);
     Ok(LockedSqliteSession {
         sqlite_connection,
         _access_lock: access_lock,
@@ -112,4 +112,63 @@ where
     Ok(LockedDatabaseConnection {
         locked_session: Arc::new(Mutex::new(locked_session)),
     })
+}
+
+#[cfg(test)]
+mod locked_database_connection_tests {
+    use std::{ffi::OsString, fs, os::unix::fs::MetadataExt};
+
+    use super::*;
+    use crate::host_services::activity_history::activity_history_database::ActivityHistoryFailure;
+
+    fn posix_locks_on_inode(locked_inode: u64) -> Vec<String> {
+        let inode_text = locked_inode.to_string();
+        fs::read_to_string("/proc/locks")
+            .expect("the kernel lock table")
+            .lines()
+            .filter(|lock_line| {
+                lock_line.contains("POSIX")
+                    && lock_line
+                        .split_whitespace()
+                        .nth(5)
+                        .and_then(|device_and_inode| device_and_inode.rsplit(':').next())
+                        == Some(inode_text.as_str())
+            })
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn an_open_session_keeps_its_shared_memory_lock() {
+        let temporary_root = tempfile::tempdir().expect("temporary root");
+        let database_path = lazaret_database_path(temporary_root.path());
+        drop(
+            open_locked_connection::<ActivityHistoryFailure>(&database_path)
+                .await
+                .expect("first session"),
+        );
+        let reopened_session = open_locked_connection::<ActivityHistoryFailure>(&database_path)
+            .await
+            .expect("second session");
+        reopened_session
+            .interact(|sqlite_connection| {
+                sqlite_connection.batch_execute(
+                    "CREATE TABLE lock_probe (probe_value INTEGER); INSERT INTO lock_probe VALUES \
+                     (1);",
+                )?;
+                Ok::<_, ActivityHistoryFailure>(())
+            })
+            .await
+            .expect("a write in the second session");
+        let mut shared_memory_name = OsString::from(database_path.as_os_str());
+        shared_memory_name.push("-shm");
+        let shared_memory_inode = fs::metadata(&shared_memory_name)
+            .expect("the shared memory file")
+            .ino();
+        assert!(
+            !posix_locks_on_inode(shared_memory_inode).is_empty(),
+            "the session dropped its lock on the shared memory file, so another process may reset \
+             it underneath"
+        );
+    }
 }
