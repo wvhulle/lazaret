@@ -30,10 +30,12 @@ use crate::{
             BUSY_PAGE_NAME, FirstLoad, IDLE_PAGE_NAME, LOADED_PAGE_NAME, LOADING_PAGE_NAME,
             busy_page_name, loading_status_page,
         },
+        plain_toast::plain_text_toast,
         service_log::service_log_group::{
             ServiceLogGroup, ServiceLogGroupInit, ServiceLogGroupOutput,
         },
         step_timeline::{
+            copied_command::copy_command_to_clipboard,
             timeline_step_contents::TimelineStepRowOutput,
             timeline_step_row::{TimelineStepRow, show_timeline_steps},
         },
@@ -71,29 +73,24 @@ pub enum OnAccessPageInput {
     LogToastRequested(String),
 }
 
-pub fn page_input_for_settings_output(
-    settings_output: EngineSettingsSectionsOutput,
-) -> OnAccessPageInput {
-    match settings_output {
-        EngineSettingsSectionsOutput::ToastRequested(settings_notice) => {
-            OnAccessPageInput::SettingsNoticeReceived(settings_notice)
+impl From<EngineSettingsSectionsOutput> for OnAccessPageInput {
+    fn from(settings_output: EngineSettingsSectionsOutput) -> Self {
+        match settings_output {
+            EngineSettingsSectionsOutput::ToastRequested(settings_notice) => {
+                Self::SettingsNoticeReceived(settings_notice)
+            }
         }
     }
 }
 
-pub fn page_input_for_log_output(log_output: ServiceLogGroupOutput) -> OnAccessPageInput {
-    match log_output {
-        ServiceLogGroupOutput::ToastRequested(toast_text) => {
-            OnAccessPageInput::LogToastRequested(toast_text)
+impl From<ServiceLogGroupOutput> for OnAccessPageInput {
+    fn from(log_output: ServiceLogGroupOutput) -> Self {
+        match log_output {
+            ServiceLogGroupOutput::ToastRequested(toast_text) => {
+                Self::LogToastRequested(toast_text)
+            }
         }
     }
-}
-
-fn plain_text_toast(toast_text: &str) -> adw::Toast {
-    adw::Toast::builder()
-        .title(toast_text)
-        .use_markup(false)
-        .build()
 }
 
 impl OnAccessPage {
@@ -216,7 +213,7 @@ impl Component for OnAccessPage {
                     ),
                     sandbox_kind,
                 })
-                .forward(sender.input_sender(), page_input_for_settings_output),
+                .forward(sender.input_sender(), OnAccessPageInput::from),
             system_changes_group: SystemChangesGroup::builder()
                 .launch(SystemChangesGroupInit {
                     message_catalog: Rc::clone(&message_catalog),
@@ -242,7 +239,7 @@ impl Component for OnAccessPage {
                     export_file_name: "clamonacc-logs.txt",
                     log_updates: unit_journal_log_updates(&ON_ACCESS_SERVICE_UNITS).boxed(),
                 })
-                .forward(sender.input_sender(), page_input_for_log_output),
+                .forward(sender.input_sender(), OnAccessPageInput::from),
         };
         let status_group = &model.status_rows.widget().clone();
         let status_loading_page = &loading_status_page(
@@ -292,10 +289,7 @@ impl Component for OnAccessPage {
             OnAccessPageInput::StepRequested(TimelineStepRowOutput::CopyRequested(
                 copied_command,
             )) => {
-                root.clipboard().set_text(&copied_command);
-                self.toaster.add_toast(adw::Toast::new(
-                    &translated_messages::scans::command_copied_clipboard_access(&message_catalog),
-                ));
+                copy_command_to_clipboard(root, &self.toaster, &message_catalog, &copied_command);
             }
             OnAccessPageInput::LogToastRequested(toast_text) => {
                 self.toaster.add_toast(plain_text_toast(&toast_text));
@@ -311,7 +305,7 @@ mod on_access_component_tests {
     #[test]
     fn child_toast_requests_become_page_notices() {
         assert!(matches!(
-            page_input_for_settings_output(EngineSettingsSectionsOutput::ToastRequested(
+            OnAccessPageInput::from(EngineSettingsSectionsOutput::ToastRequested(
                 EngineSettingsNotice::StaleConfirmationDropped
             )),
             OnAccessPageInput::SettingsNoticeReceived(
@@ -319,7 +313,7 @@ mod on_access_component_tests {
             )
         ));
         assert!(matches!(
-            page_input_for_log_output(ServiceLogGroupOutput::ToastRequested(
+            OnAccessPageInput::from(ServiceLogGroupOutput::ToastRequested(
                 "Log copied to clipboard".to_owned()
             )),
             OnAccessPageInput::LogToastRequested(_)

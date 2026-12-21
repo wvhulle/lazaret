@@ -65,6 +65,7 @@ use crate::{
             LOAD_FAILED_PAGE_NAME, empty_placeholder_row, loading_placeholder_stack,
         },
         page_widget_templates::ClampedPage,
+        plain_toast::plain_text_toast,
         quarantine_failure_text::describe_quarantine_failure,
         scanner_exit_text::abnormal_scanner_exit_text,
         submission_confirm_dialog::{ClamavReportProposal, present_clamav_report_confirmation},
@@ -411,13 +412,6 @@ fn close_enclosing_popover(clicked_button: &gtk::Button) {
     {
         enclosing_popover.popdown();
     }
-}
-
-fn plain_text_toast(toast_text: &str) -> adw::Toast {
-    adw::Toast::builder()
-        .title(toast_text)
-        .use_markup(false)
-        .build()
 }
 
 impl QuarantineEntriesPage {

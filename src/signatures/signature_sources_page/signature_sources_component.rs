@@ -18,7 +18,10 @@ use crate::{
         clamav_scanner::scanner_output_parser::sanitize_scanner_line,
         desktop::flatpak_sandbox::SandboxKind,
     },
-    shared_widgets::loading_indicators::{BUSY_PAGE_NAME, IDLE_PAGE_NAME, busy_page_name},
+    shared_widgets::{
+        loading_indicators::{BUSY_PAGE_NAME, IDLE_PAGE_NAME, busy_page_name},
+        step_timeline::copied_command::copy_command_to_clipboard,
+    },
     signatures::signature_sources_page::{
         signature_source_checks::{audit_checks_of, read_signature_file_names},
         signature_sources_presentation::{
@@ -237,12 +240,7 @@ impl Component for SignatureSourcesPage {
             SignatureSourcesPageInput::GuidanceRequested(
                 AuditCheckRowOutput::CopyCommandRequested(copied_command),
             ) => {
-                root.clipboard().set_text(&copied_command);
-                self.toaster.add_toast(adw::Toast::new(
-                    &translated_messages::signatures::command_copied_clipboard_signature(
-                        &message_catalog,
-                    ),
-                ));
+                copy_command_to_clipboard(root, &self.toaster, &message_catalog, &copied_command);
             }
             SignatureSourcesPageInput::GuidanceRequested(
                 AuditCheckRowOutput::DocumentationRequested(documentation_url),

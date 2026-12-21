@@ -258,7 +258,6 @@ impl ScanScheduleSection {
     }
 
     fn show_stored_settings(&mut self) {
-        let _moment_formatters = &self.moment_formatters;
         let stored_schedule = StoredScheduleSettings::read_from(&self.stored_settings);
         if stored_schedule == self.schedule_settings {
             return;

@@ -21,10 +21,13 @@ use crate::{
             ScanProfileStore, exported_profile_json, run_blocking_profile_task,
         },
     },
-    shared_widgets::awaited_dialogs::{
-        AlertChoice, ImportedFileOutcome, TextExportOutcome, add_alert_choice,
-        add_dismissing_choice, alert_choice, deliver_local_outcome, describe_export_failure,
-        exported_text, imported_file,
+    shared_widgets::{
+        awaited_dialogs::{
+            AlertChoice, ImportedFileOutcome, TextExportOutcome, add_alert_choice,
+            add_dismissing_choice, alert_choice, deliver_local_outcome, describe_export_failure,
+            exported_text, imported_file,
+        },
+        plain_toast::plain_text_toast,
     },
     translated_messages,
     translated_messages::MessageCatalog,
@@ -157,13 +160,6 @@ fn completed_change_text(
             translated_messages::scans::profile_imported(message_catalog)
         }
     }
-}
-
-fn plain_text_toast(toast_text: &str) -> adw::Toast {
-    adw::Toast::builder()
-        .title(toast_text)
-        .use_markup(false)
-        .build()
 }
 
 impl ProfileManagerDialog {

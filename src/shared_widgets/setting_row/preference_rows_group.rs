@@ -14,12 +14,15 @@ use crate::{
             stored_settings::application_settings, stored_settings_watch::forward_setting_changes,
         },
     },
-    shared_widgets::setting_row::{
-        setting_row_state::{
-            FollowUpAction, PreferenceApplyStage, RowChangeActivity, SettingLabel, SettingRowState,
-            SettingSubject, ShownSettingValue,
+    shared_widgets::{
+        plain_toast::plain_text_toast,
+        setting_row::{
+            setting_row_state::{
+                FollowUpAction, PreferenceApplyStage, RowChangeActivity, SettingLabel,
+                SettingRowState, SettingSubject, ShownSettingValue,
+            },
+            setting_row_widget::{SettingRow, SettingRowInit, SettingRowInput, SettingRowOutput},
         },
-        setting_row_widget::{SettingRow, SettingRowInit, SettingRowInput, SettingRowOutput},
     },
     translated_messages,
     translated_messages::MessageCatalog,
@@ -88,10 +91,7 @@ pub fn apply_stage_for(
 }
 
 fn show_toast_near(anchor_widget: &impl IsA<gtk::Widget>, toast_title: &str) {
-    let shown_toast = adw::Toast::builder()
-        .title(toast_title)
-        .use_markup(false)
-        .build();
+    let shown_toast = plain_text_toast(toast_title);
     if let Some(toast_overlay) = anchor_widget
         .ancestor(adw::ToastOverlay::static_type())
         .and_then(|overlay_widget| overlay_widget.downcast::<adw::ToastOverlay>().ok())

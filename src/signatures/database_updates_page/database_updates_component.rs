@@ -40,7 +40,9 @@ use crate::{
             LOADING_PAGE_NAME, busy_page_name, empty_placeholder_row, loading_placeholder_stack,
             loading_status_page,
         },
+        plain_toast::plain_text_toast,
         step_timeline::{
+            copied_command::copy_command_to_clipboard,
             timeline_step_contents::TimelineStepRowOutput,
             timeline_step_row::{TimelineStepRow, show_timeline_steps},
         },
@@ -116,19 +118,12 @@ pub enum DatabaseUpdatesPageCommand {
     HistoryLoaded(Result<Vec<ActivityEntryRecord>, ActivityHistoryFailure>),
 }
 
-fn plain_text_toast(toast_text: &str) -> adw::Toast {
-    adw::Toast::builder()
-        .title(toast_text)
-        .use_markup(false)
-        .build()
-}
-
-pub fn page_input_for_settings_output(
-    settings_output: EngineSettingsSectionsOutput,
-) -> DatabaseUpdatesPageInput {
-    match settings_output {
-        EngineSettingsSectionsOutput::ToastRequested(settings_notice) => {
-            DatabaseUpdatesPageInput::SettingsNoticeReceived(settings_notice)
+impl From<EngineSettingsSectionsOutput> for DatabaseUpdatesPageInput {
+    fn from(settings_output: EngineSettingsSectionsOutput) -> Self {
+        match settings_output {
+            EngineSettingsSectionsOutput::ToastRequested(settings_notice) => {
+                Self::SettingsNoticeReceived(settings_notice)
+            }
         }
     }
 }
@@ -396,7 +391,7 @@ impl Component for DatabaseUpdatesPage {
                     ),
                     sandbox_kind,
                 })
-                .forward(sender.input_sender(), page_input_for_settings_output),
+                .forward(sender.input_sender(), DatabaseUpdatesPageInput::from),
         };
         let status_group = &model.status_rows.widget().clone();
         let history_list = model.history_rows.widget();
@@ -459,12 +454,7 @@ impl Component for DatabaseUpdatesPage {
             DatabaseUpdatesPageInput::StepRequested(TimelineStepRowOutput::CopyRequested(
                 copied_command,
             )) => {
-                root.clipboard().set_text(&copied_command);
-                self.toaster.add_toast(adw::Toast::new(
-                    &translated_messages::signatures::command_copied_clipboard_database(
-                        &message_catalog,
-                    ),
-                ));
+                copy_command_to_clipboard(root, &self.toaster, &message_catalog, &copied_command);
             }
             DatabaseUpdatesPageInput::HistoryEntryActivated { row_position } => {
                 self.open_transcript(row_position, root);
@@ -536,7 +526,7 @@ mod database_updates_component_tests {
     #[test]
     fn a_settings_toast_request_becomes_a_page_notice() {
         assert!(matches!(
-            page_input_for_settings_output(EngineSettingsSectionsOutput::ToastRequested(
+            DatabaseUpdatesPageInput::from(EngineSettingsSectionsOutput::ToastRequested(
                 EngineSettingsNotice::LiveChangeReported(LiveChangeOutcome::PreviousRestored)
             )),
             DatabaseUpdatesPageInput::SettingsNoticeReceived(
@@ -544,7 +534,7 @@ mod database_updates_component_tests {
             )
         ));
         assert!(matches!(
-            page_input_for_settings_output(EngineSettingsSectionsOutput::ToastRequested(
+            DatabaseUpdatesPageInput::from(EngineSettingsSectionsOutput::ToastRequested(
                 EngineSettingsNotice::ChangeSnippetCopied
             )),
             DatabaseUpdatesPageInput::SettingsNoticeReceived(

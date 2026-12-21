@@ -69,6 +69,7 @@ use crate::{
             BUSY_PAGE_NAME, IDLE_PAGE_NAME, busy_page_name, empty_placeholder_row,
         },
         named_menu_items::NamedMenuItems,
+        plain_toast::plain_text_toast,
         submission_confirm_dialog::{
             ClamavReportProposal, SampleUploadProposal, UploadService,
             present_clamav_report_confirmation, present_sample_upload_confirmation,
@@ -152,13 +153,6 @@ pub enum SentSamplesPageCommand {
         upload_attempt: VirusTotalUploadAttempt,
     },
     RemoteRefreshFinished(RemoteRefreshSummary),
-}
-
-fn plain_text_toast(toast_text: &str) -> adw::Toast {
-    adw::Toast::builder()
-        .title(toast_text)
-        .use_markup(false)
-        .build()
 }
 
 relm4::new_action_group!(SubmissionFilterActionGroup, "submissions");

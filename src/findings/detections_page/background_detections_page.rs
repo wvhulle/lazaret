@@ -71,8 +71,10 @@ use crate::{
         journal_follow_failure_text::journal_follow_failure_text,
         loading_indicators::{BUSY_PAGE_NAME, FirstLoad, IDLE_PAGE_NAME, busy_page_name},
         page_widget_templates::ClampedPage,
+        plain_toast::plain_text_toast,
         quarantine_failure_text::describe_quarantine_failure,
         step_timeline::{
+            copied_command::copy_command_to_clipboard,
             timeline_step_contents::TimelineStepRowOutput,
             timeline_step_row::{
                 TimelineStepRow, TimelineStepRowInit, TimelineStepRowInput, show_timeline_steps,
@@ -237,13 +239,6 @@ fn describe_incident_action_failure(
             )
         }
     }
-}
-
-fn plain_text_toast(toast_text: &str) -> adw::Toast {
-    adw::Toast::builder()
-        .title(toast_text)
-        .use_markup(false)
-        .build()
 }
 
 fn records_not_ignored_by_user(
@@ -985,12 +980,7 @@ impl Component for BackgroundDetectionsPage {
             BackgroundDetectionsPageInput::AlertStepRequested(
                 TimelineStepRowOutput::CopyRequested(copied_command),
             ) => {
-                root.clipboard().set_text(&copied_command);
-                self.toaster.toast(
-                    &translated_messages::findings::command_copied_clipboard_toast(
-                        &message_catalog,
-                    ),
-                );
+                copy_command_to_clipboard(root, &self.toaster, &message_catalog, &copied_command);
             }
         }
     }

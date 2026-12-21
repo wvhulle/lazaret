@@ -1,3 +1,4 @@
+pub mod copied_command;
 pub mod program_trust_steps;
 pub mod runtime_reduction_steps;
 pub mod step_evidence_builders;

@@ -32,6 +32,7 @@ use crate::{
             busy_page_name, loading_status_page,
         },
         step_timeline::{
+            copied_command::copy_command_to_clipboard,
             timeline_step_contents::TimelineStepRowOutput,
             timeline_step_row::{TimelineStepRow, show_timeline_steps},
         },
@@ -239,12 +240,7 @@ impl Component for ScheduledScansPage {
             ScheduledScansPageInput::StepRequested(TimelineStepRowOutput::CopyRequested(
                 copied_command,
             )) => {
-                root.clipboard().set_text(&copied_command);
-                self.toaster.add_toast(adw::Toast::new(
-                    &translated_messages::scans::command_copied_clipboard_scheduled(
-                        &message_catalog,
-                    ),
-                ));
+                copy_command_to_clipboard(root, &self.toaster, &message_catalog, &copied_command);
             }
         }
     }

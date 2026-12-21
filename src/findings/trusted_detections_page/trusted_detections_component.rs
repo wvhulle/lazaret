@@ -21,7 +21,9 @@ use crate::{
             BUSY_PAGE_NAME, FirstLoad, IDLE_PAGE_NAME, LOADED_PAGE_NAME, LOADING_PAGE_NAME,
             busy_page_name, loading_status_page,
         },
+        plain_toast::plain_text_toast,
         step_timeline::{
+            copied_command::copy_command_to_clipboard,
             timeline_step_contents::TimelineStepRowOutput,
             timeline_step_row::{TimelineStepRow, show_timeline_steps},
         },
@@ -72,13 +74,6 @@ pub fn page_input_for_trusted_output(
             TrustedDetectionsPageInput::TrustListChanged
         }
     }
-}
-
-fn plain_text_toast(toast_text: &str) -> adw::Toast {
-    adw::Toast::builder()
-        .title(toast_text)
-        .use_markup(false)
-        .build()
 }
 
 impl TrustedDetectionsPage {
@@ -245,10 +240,7 @@ impl Component for TrustedDetectionsPage {
             TrustedDetectionsPageInput::StepRequested(TimelineStepRowOutput::CopyRequested(
                 copied_command,
             )) => {
-                root.clipboard().set_text(&copied_command);
-                self.toaster.add_toast(adw::Toast::new(
-                    &translated_messages::findings::command_copied_clipboard(&message_catalog),
-                ));
+                copy_command_to_clipboard(root, &self.toaster, &message_catalog, &copied_command);
             }
             TrustedDetectionsPageInput::ToastRequested(toast_text) => {
                 self.toaster.add_toast(plain_text_toast(&toast_text));

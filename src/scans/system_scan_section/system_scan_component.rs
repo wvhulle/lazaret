@@ -16,10 +16,11 @@ use crate::{
             start_system_unit,
         },
     },
-    scans::system_scan_section::system_scan_control::{
-        SystemScanControl, SystemScanStart, SystemScanStop, scan_found_threats,
-        unit_run_toast_text, unit_stop_toast_text,
+    scans::system_scan_section::{
+        system_scan_control::{SystemScanControl, SystemScanStart, SystemScanStop},
+        system_scan_toast_text::{scan_found_threats, unit_run_toast_text, unit_stop_toast_text},
     },
+    shared_widgets::plain_toast::plain_text_toast,
     translated_messages,
     translated_messages::MessageCatalog,
 };
@@ -85,10 +86,7 @@ fn system_scan_toast(
 impl SystemScanToast {
     pub fn shown_toast(self, message_catalog: &MessageCatalog) -> adw::Toast {
         match self {
-            Self::PlainNotice { toast_title } => adw::Toast::builder()
-                .title(toast_title)
-                .use_markup(false)
-                .build(),
+            Self::PlainNotice { toast_title } => plain_text_toast(&toast_title),
             Self::ThreatsFound { toast_title } => adw::Toast::builder()
                 .title(toast_title)
                 .use_markup(false)

@@ -116,6 +116,7 @@ use crate::{
         },
         component_streams::{RunningStream, run_stream},
         database_migration_failure_text::describe_history_failure,
+        plain_toast::plain_text_toast,
         scan_runs::scan_run_progress::{ManualScanProgress, PageScanActivity},
     },
     signatures::{
@@ -617,12 +618,7 @@ impl PageNavigation {
     }
 
     fn show_plain_toast(&self, toast_text: String) {
-        self.toaster.add_toast(
-            adw::Toast::builder()
-                .title(toast_text)
-                .use_markup(false)
-                .build(),
-        );
+        self.toaster.add_toast(plain_text_toast(&toast_text));
     }
 
     fn reload_every_history(&self) {
