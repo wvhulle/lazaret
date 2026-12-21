@@ -1,5 +1,9 @@
-use crate::host_services::activity_history::activity_history_database::{
-    ActivityEntryRecord, ActivityHistoryFailure, ActivityRecord, ScanOrigin,
+use crate::{
+    host_services::activity_history::activity_history_database::{
+        ActivityEntryRecord, ActivityHistoryFailure, ActivityRecord, ScanOrigin,
+    },
+    translated_messages,
+    translated_messages::MessageCatalog,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -7,31 +11,43 @@ pub enum ActivityHistoryFilter {
     ManualScans,
     ScheduledScans,
     DeviceScans,
+    SignatureUpdates,
 }
 
 impl ActivityHistoryFilter {
-    const fn listed_scan_origin(self) -> ScanOrigin {
-        match self {
-            Self::ManualScans => ScanOrigin::ManualScan,
-            Self::ScheduledScans => ScanOrigin::ScheduledScan,
-            Self::DeviceScans => ScanOrigin::DeviceScan,
-        }
-    }
-
-    const fn lists_skipped_runs(self) -> bool {
-        match self {
-            Self::ScheduledScans => true,
-            Self::ManualScans | Self::DeviceScans => false,
-        }
-    }
-
     pub fn keeps_record(self, activity_record: &ActivityRecord) -> bool {
-        match activity_record {
-            ActivityRecord::ScanActivity { scan_origin, .. } => {
-                *scan_origin == self.listed_scan_origin()
+        match (self, activity_record) {
+            (Self::ManualScans, ActivityRecord::ScanActivity { scan_origin, .. }) => {
+                *scan_origin == ScanOrigin::ManualScan
             }
-            ActivityRecord::SkippedScan { .. } => self.lists_skipped_runs(),
-            ActivityRecord::UpdateActivity { .. } => false,
+            (Self::ScheduledScans, ActivityRecord::ScanActivity { scan_origin, .. }) => {
+                *scan_origin == ScanOrigin::ScheduledScan
+            }
+            (Self::DeviceScans, ActivityRecord::ScanActivity { scan_origin, .. }) => {
+                *scan_origin == ScanOrigin::DeviceScan
+            }
+            (Self::ScheduledScans, ActivityRecord::SkippedScan { .. })
+            | (Self::SignatureUpdates, ActivityRecord::UpdateActivity { .. }) => true,
+            (Self::SignatureUpdates, ActivityRecord::ScanActivity { .. })
+            | (
+                Self::ManualScans | Self::DeviceScans | Self::SignatureUpdates,
+                ActivityRecord::SkippedScan { .. },
+            )
+            | (
+                Self::ManualScans | Self::ScheduledScans | Self::DeviceScans,
+                ActivityRecord::UpdateActivity { .. },
+            ) => false,
+        }
+    }
+
+    pub fn unreadable_history_title(self, message_catalog: &MessageCatalog) -> String {
+        match self {
+            Self::ManualScans | Self::ScheduledScans | Self::DeviceScans => {
+                translated_messages::widgets::scan_history_cannot_title(message_catalog)
+            }
+            Self::SignatureUpdates => {
+                translated_messages::signatures::historical_logs_cannot_title(message_catalog)
+            }
         }
     }
 }
@@ -175,6 +191,11 @@ mod activity_history_filter_tests {
     #[test]
     fn device_history_lists_only_device_scans_newest_first() {
         assert_eq!(listed_ids(ActivityHistoryFilter::DeviceScans), vec![6, 7]);
+    }
+
+    #[test]
+    fn update_history_lists_only_signature_updates() {
+        assert_eq!(listed_ids(ActivityHistoryFilter::SignatureUpdates), vec![4]);
     }
 
     #[test]

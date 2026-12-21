@@ -855,7 +855,6 @@ findings-detection-names-clamav-description = Noms de détection que ClamAV igno
 findings-other-allowlists-title = Autres listes d’autorisation
 findings-allowlist-files-signature-description = Fichiers de liste d’autorisation dans le dossier des signatures que { -brand-name } n’a pas écrits. Vérifiez que vous ou votre administrateur les avez ajoutés volontairement.
 
-signatures-history-load-failed = Échec du chargement de l’historique des journaux : { $error }
 signatures-database-update-finished = Mise à jour de la base de données terminée
 signatures-check-again-database-tooltip = Vérifier à nouveau
 signatures-checking-database-tooltip = Vérification
@@ -863,8 +862,6 @@ signatures-update-history-title = Historique des mises à jour
 signatures-updates-started-lazaret-description = Mises à jour lancées depuis { -brand-name }, les plus récentes en premier. Sélectionnez-en une pour lire sa transcription.
 signatures-historical-logs-cannot-title = L’historique des journaux est illisible
 signatures-status-title = État
-signatures-loading-history = Chargement de l’historique…
-signatures-no-updates-started-lazaret = Aucune mise à jour n’a encore été lancée depuis { -brand-name }
 signatures-checking-signatures = Vérification des signatures…
 signatures-update-not-added-history = La mise à jour n’a pas pu être ajoutée à l’historique : { $error }
 signatures-update-signatures = Mettre à jour

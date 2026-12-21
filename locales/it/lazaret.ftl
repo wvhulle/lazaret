@@ -855,7 +855,6 @@ findings-detection-names-clamav-description = Nomi di rilevamento che ClamAV ign
 findings-other-allowlists-title = Altre liste di esclusione
 findings-allowlist-files-signature-description = File di liste di esclusione nella cartella delle firme non scritti da { -brand-name }. Verifica che siano stati aggiunti intenzionalmente da te o dal tuo amministratore.
 
-signatures-history-load-failed = Impossibile caricare i registri storici: { $error }
 signatures-database-update-finished = Aggiornamento del database terminato
 signatures-check-again-database-tooltip = Controlla di nuovo
 signatures-checking-database-tooltip = Controllo in corso
@@ -863,8 +862,6 @@ signatures-update-history-title = Cronologia degli aggiornamenti
 signatures-updates-started-lazaret-description = Aggiornamenti avviati da { -brand-name }, dal più recente. Selezionane uno per leggerne la trascrizione.
 signatures-historical-logs-cannot-title = Impossibile leggere i registri storici
 signatures-status-title = Stato
-signatures-loading-history = Caricamento della cronologia…
-signatures-no-updates-started-lazaret = Nessun aggiornamento è stato ancora avviato da { -brand-name }
 signatures-checking-signatures = Controllo delle firme…
 signatures-update-not-added-history = Impossibile aggiungere l'aggiornamento alla cronologia: { $error }
 signatures-update-signatures = Aggiorna ora

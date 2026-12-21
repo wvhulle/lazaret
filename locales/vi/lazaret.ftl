@@ -784,7 +784,6 @@ findings-detection-names-clamav-description = Các tên phát hiện mà ClamAV 
 findings-other-allowlists-title = Danh sách cho phép khác
 findings-allowlist-files-signature-description = Các tệp danh sách cho phép trong thư mục chữ ký không do { -brand-name } tạo ra. Hãy kiểm tra rằng bạn hoặc quản trị viên đã thêm chúng có chủ đích.
 
-signatures-history-load-failed = Không thể tải nhật ký cũ: { $error }
 signatures-database-update-finished = Đã cập nhật cơ sở dữ liệu xong
 signatures-check-again-database-tooltip = Kiểm tra lại
 signatures-checking-database-tooltip = Đang kiểm tra
@@ -792,8 +791,6 @@ signatures-update-history-title = Lịch sử cập nhật
 signatures-updates-started-lazaret-description = Các lần cập nhật bắt đầu từ { -brand-name }, mới nhất trước. Chọn một lần để đọc bản ghi.
 signatures-historical-logs-cannot-title = Không thể đọc nhật ký cũ
 signatures-status-title = Trạng thái
-signatures-loading-history = Đang tải lịch sử…
-signatures-no-updates-started-lazaret = Chưa có lần cập nhật nào được bắt đầu từ { -brand-name }
 signatures-checking-signatures = Đang kiểm tra chữ ký…
 signatures-update-not-added-history = Không thể thêm lần cập nhật vào lịch sử: { $error }
 signatures-update-signatures = Cập nhật ngay

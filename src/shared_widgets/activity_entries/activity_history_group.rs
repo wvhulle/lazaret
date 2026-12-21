@@ -126,7 +126,7 @@ impl Component for ActivityHistoryGroup {
                 adw::ActionRow {
                     set_use_markup: false,
                     set_activatable: false,
-                    set_title: &translated_messages::widgets::scan_history_cannot_title(&model.message_catalog),
+                    set_title: &model.history_filter.unreadable_history_title(&model.message_catalog),
                     set_subtitle_lines: 0,
                     #[watch]
                     set_subtitle: &history_failure_text(&model.message_catalog, &model.history_view),

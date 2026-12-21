@@ -859,7 +859,6 @@ findings-detection-names-clamav-description = Nomes de detecção que o ClamAV i
 findings-other-allowlists-title = Outras listas de permissões
 findings-allowlist-files-signature-description = Arquivos de lista de permissões na pasta de assinaturas que o { -brand-name } não escreveu. Verifique se você ou seu administrador os adicionaram de propósito.
 
-signatures-history-load-failed = Falha ao carregar os registros históricos: { $error }
 signatures-database-update-finished = Atualização do banco de dados concluída
 signatures-check-again-database-tooltip = Verificar novamente
 signatures-checking-database-tooltip = Verificando
@@ -867,8 +866,6 @@ signatures-update-history-title = Histórico de atualizações
 signatures-updates-started-lazaret-description = Atualizações iniciadas pelo { -brand-name }, das mais recentes para as mais antigas. Selecione uma para ler sua transcrição.
 signatures-historical-logs-cannot-title = Não é possível ler os registros históricos
 signatures-status-title = Status
-signatures-loading-history = Carregando o histórico…
-signatures-no-updates-started-lazaret = Nenhuma atualização foi iniciada pelo { -brand-name } ainda
 signatures-checking-signatures = Verificando as assinaturas…
 signatures-update-not-added-history = Não foi possível adicionar a atualização ao histórico: { $error }
 signatures-update-signatures = Atualizar agora

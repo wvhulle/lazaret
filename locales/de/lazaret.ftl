@@ -863,7 +863,6 @@ findings-detection-names-clamav-description = Erkennungsnamen, die ClamAV in jed
 findings-other-allowlists-title = Andere Zulassungslisten
 findings-allowlist-files-signature-description = Zulassungslisten im Signaturordner, die nicht von { -brand-name } stammen. Prüfen Sie, ob Sie oder Ihr Administrator sie absichtlich hinzugefügt haben.
 
-signatures-history-load-failed = Verlauf konnte nicht geladen werden: { $error }
 signatures-database-update-finished = Datenbankaktualisierung abgeschlossen
 signatures-check-again-database-tooltip = Erneut prüfen
 signatures-checking-database-tooltip = Überprüfe
@@ -871,8 +870,6 @@ signatures-update-history-title = Aktualisierungsverlauf
 signatures-updates-started-lazaret-description = In { -brand-name } gestartete Aktualisierungen, neueste zuerst. Wählen Sie eine aus, um ihr Protokoll zu lesen.
 signatures-historical-logs-cannot-title = Frühere Protokolle können nicht gelesen werden
 signatures-status-title = Status
-signatures-loading-history = Verlauf wird geladen …
-signatures-no-updates-started-lazaret = Aus { -brand-name } wurden noch keine Aktualisierungen gestartet
 signatures-checking-signatures = Signaturen werden geprüft …
 signatures-update-not-added-history = Die Aktualisierung konnte nicht zum Verlauf hinzugefügt werden: { $error }
 signatures-update-signatures = Jetzt aktualisieren

@@ -61,12 +61,11 @@ fn shown_update_summaries(session_widgets: &SessionWidgets) -> Vec<String> {
 
 fn loaded_update_history(session_widgets: &SessionWidgets) -> Vec<String> {
     show_page(ApplicationPage::DatabaseUpdates);
-    let empty_history_row = label_containing(signatures::no_updates_started_lazaret(
-        &MessageCatalog::source_language(),
-    ));
-    poll_until("the update history loading", SHORT_WAIT, || {
+    let loaded_status_group =
+        label_containing(signatures::status_title(&MessageCatalog::source_language()));
+    poll_until("the Database Updates page loading", SHORT_WAIT, || {
         let shown_summaries = shown_update_summaries(session_widgets);
-        (!shown_summaries.is_empty() || session_widgets.is_shown(&empty_history_row))
+        (!shown_summaries.is_empty() || session_widgets.is_shown(&loaded_status_group))
             .then_some(shown_summaries)
     })
 }

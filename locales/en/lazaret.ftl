@@ -855,7 +855,6 @@ findings-detection-names-clamav-description = Detection names that ClamAV ignore
 findings-other-allowlists-title = Other Allowlists
 findings-allowlist-files-signature-description = Allowlist files in the signature folder that { -brand-name } didn't write. Check that you or your administrator added them on purpose.
 
-signatures-history-load-failed = Failed to load historical logs: { $error }
 signatures-database-update-finished = Database update finished
 signatures-check-again-database-tooltip = Check again
 signatures-checking-database-tooltip = Checking
@@ -863,8 +862,6 @@ signatures-update-history-title = Update history
 signatures-updates-started-lazaret-description = Updates started from { -brand-name }, newest first. Select one to read its transcript.
 signatures-historical-logs-cannot-title = Historical logs can't be read
 signatures-status-title = Status
-signatures-loading-history = Loading history…
-signatures-no-updates-started-lazaret = No updates were started from { -brand-name } yet
 signatures-checking-signatures = Checking the signatures…
 signatures-update-not-added-history = The update could not be added to the history: { $error }
 signatures-update-signatures = Update Now

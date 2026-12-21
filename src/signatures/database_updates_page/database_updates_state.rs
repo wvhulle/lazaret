@@ -1,11 +1,6 @@
 use crate::{
-    host_services::activity_history::activity_history_database::{
-        ActivityEntryRecord, ActivityHistoryFailure, ActivityRecord, NewActivityEntry,
-    },
-    shared_widgets::{
-        component_streams::RunningStream,
-        loading_indicators::{LOAD_FAILED_PAGE_NAME, LOADED_PAGE_NAME, LOADING_PAGE_NAME},
-    },
+    host_services::activity_history::activity_history_database::NewActivityEntry,
+    shared_widgets::component_streams::RunningStream,
     signatures::database_updates_page::signature_update_run::{
         database_update_events::{DatabaseUpdateEvent, DatabaseUpdatePlan},
         signature_update_session::{
@@ -144,144 +139,13 @@ impl SignatureUpdateControl {
     }
 }
 
-const fn is_update_activity(activity_record: &ActivityRecord) -> bool {
-    match activity_record {
-        ActivityRecord::UpdateActivity { .. } => true,
-        ActivityRecord::ScanActivity { .. } | ActivityRecord::SkippedScan { .. } => false,
-    }
-}
-
-pub fn update_history_entries(
-    activity_entries: Vec<ActivityEntryRecord>,
-) -> Vec<ActivityEntryRecord> {
-    let mut update_entries = activity_entries
-        .into_iter()
-        .filter(|activity_entry| is_update_activity(&activity_entry.activity_record))
-        .collect::<Vec<_>>();
-    update_entries.sort_by(|earlier_entry, later_entry| {
-        (later_entry.started_at, later_entry.entry_id)
-            .cmp(&(earlier_entry.started_at, earlier_entry.entry_id))
-    });
-    update_entries
-}
-
-#[derive(Debug)]
-pub enum UpdateHistoryView {
-    HistoryLoading,
-    HistoryLoaded(Vec<ActivityEntryRecord>),
-    HistoryLoadFailed(ActivityHistoryFailure),
-}
-
-impl UpdateHistoryView {
-    pub fn from_load_outcome(
-        load_outcome: Result<Vec<ActivityEntryRecord>, ActivityHistoryFailure>,
-    ) -> Self {
-        match load_outcome {
-            Ok(activity_entries) => Self::HistoryLoaded(update_history_entries(activity_entries)),
-            Err(load_failure) => Self::HistoryLoadFailed(load_failure),
-        }
-    }
-
-    pub fn listed_entries(&self) -> &[ActivityEntryRecord] {
-        match self {
-            Self::HistoryLoaded(listed_entries) => listed_entries,
-            Self::HistoryLoading | Self::HistoryLoadFailed(_) => &[],
-        }
-    }
-
-    pub const fn placeholder_page_name(&self) -> &'static str {
-        match self {
-            Self::HistoryLoading => LOADING_PAGE_NAME,
-            Self::HistoryLoaded(_) => LOADED_PAGE_NAME,
-            Self::HistoryLoadFailed(_) => LOAD_FAILED_PAGE_NAME,
-        }
-    }
-}
-
 #[cfg(test)]
 mod database_updates_state_tests {
-    use std::path::PathBuf;
-
-    use jiff::Timestamp;
-
     use super::*;
     use crate::host_services::{
-        activity_history::activity_history_database::{
-            ScanActivityStatus, ScanOrigin, UpdateActivityStatus,
-        },
+        activity_history::activity_history_database::ActivityRecord,
         clamav_programs::database_directory_status::FreshclamServiceState,
     };
-
-    fn history_entry(
-        entry_id: i64,
-        started_seconds: i64,
-        activity_record: ActivityRecord,
-    ) -> ActivityEntryRecord {
-        ActivityEntryRecord {
-            entry_id,
-            started_at: Timestamp::constant(started_seconds, 0),
-            activity_record,
-            duration_millis: 1000,
-            activity_output: String::new(),
-        }
-    }
-
-    const fn applied_update() -> ActivityRecord {
-        ActivityRecord::UpdateActivity {
-            update_status: UpdateActivityStatus::UpdateApplied,
-        }
-    }
-
-    fn listed_ids(activity_entries: &[ActivityEntryRecord]) -> Vec<i64> {
-        activity_entries
-            .iter()
-            .map(|activity_entry| activity_entry.entry_id)
-            .collect()
-    }
-
-    #[test]
-    fn the_update_history_lists_only_updates_newest_first() {
-        let activity_entries = vec![
-            history_entry(1, 100, applied_update()),
-            history_entry(
-                2,
-                300,
-                ActivityRecord::ScanActivity {
-                    scan_targets: vec![PathBuf::from("/tmp")],
-                    inspected_file_count: 4,
-                    scan_status: ScanActivityStatus::ScanClean,
-                    scan_origin: ScanOrigin::ManualScan,
-                },
-            ),
-            history_entry(
-                3,
-                200,
-                ActivityRecord::UpdateActivity {
-                    update_status: UpdateActivityStatus::UpdateFailed,
-                },
-            ),
-            history_entry(
-                4,
-                400,
-                ActivityRecord::SkippedScan {
-                    scan_targets: vec![PathBuf::from("/home")],
-                },
-            ),
-            history_entry(5, 200, applied_update()),
-        ];
-        assert_eq!(
-            listed_ids(&update_history_entries(activity_entries)),
-            vec![5, 3, 1]
-        );
-    }
-
-    #[test]
-    fn a_failed_history_load_lists_nothing_and_shows_the_failure() {
-        let history_view =
-            UpdateHistoryView::from_load_outcome(Err(ActivityHistoryFailure::DatabasePathNotUtf8));
-        assert!(history_view.listed_entries().is_empty());
-        assert_eq!(history_view.placeholder_page_name(), LOAD_FAILED_PAGE_NAME);
-    }
 
     #[test]
     fn an_update_requested_before_the_host_is_known_starts_once_it_is() {

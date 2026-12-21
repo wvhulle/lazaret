@@ -784,7 +784,6 @@ findings-detection-names-clamav-description = ClamAV 对所有用户、在所有
 findings-other-allowlists-title = 其他允许列表
 findings-allowlist-files-signature-description = 签名文件夹中并非由 { -brand-name } 写入的允许列表文件。请确认它们是您或您的管理员有意添加的。
 
-signatures-history-load-failed = 加载历史日志失败：{ $error }
 signatures-database-update-finished = 数据库更新已完成
 signatures-check-again-database-tooltip = 重新检查
 signatures-checking-database-tooltip = 正在检查
@@ -792,8 +791,6 @@ signatures-update-history-title = 更新历史
 signatures-updates-started-lazaret-description = 从 { -brand-name } 启动的更新，最新的在前。选择一项以查看其记录。
 signatures-historical-logs-cannot-title = 无法读取历史日志
 signatures-status-title = 状态
-signatures-loading-history = 正在加载历史记录…
-signatures-no-updates-started-lazaret = 尚未从 { -brand-name } 启动任何更新
 signatures-checking-signatures = 正在检查签名…
 signatures-update-not-added-history = 无法将更新添加到历史记录：{ $error }
 signatures-update-signatures = 立即更新

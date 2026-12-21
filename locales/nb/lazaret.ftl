@@ -855,7 +855,6 @@ findings-detection-names-clamav-description = Deteksjonsnavn som ClamAV ignorere
 findings-other-allowlists-title = Andre tillatelseslister
 findings-allowlist-files-signature-description = Tillatelseslistefiler i signaturmappen som { -brand-name } ikke har skrevet. Sjekk at du eller administratoren din la dem til med vilje.
 
-signatures-history-load-failed = Kunne ikke laste inn historiske logger: { $error }
 signatures-database-update-finished = Databaseoppdateringen er fullført
 signatures-check-again-database-tooltip = Sjekk på nytt
 signatures-checking-database-tooltip = Kontrollerer
@@ -863,8 +862,6 @@ signatures-update-history-title = Oppdateringshistorikk
 signatures-updates-started-lazaret-description = Oppdateringer startet fra { -brand-name }, nyeste først. Velg en for å lese utskriften.
 signatures-historical-logs-cannot-title = Historiske logger kan ikke leses
 signatures-status-title = Status
-signatures-loading-history = Laster inn historikk …
-signatures-no-updates-started-lazaret = Ingen oppdateringer er startet fra { -brand-name } ennå
 signatures-checking-signatures = Sjekker signaturene …
 signatures-update-not-added-history = Oppdateringen kunne ikke legges til i historikken: { $error }
 signatures-update-signatures = Oppdater nå

@@ -855,7 +855,6 @@ findings-detection-names-clamav-description = Észlelési nevek, amelyeket a Cla
 findings-other-allowlists-title = Egyéb engedélyezési listák
 findings-allowlist-files-signature-description = Az aláírásmappában lévő engedélyezésilista-fájlok, amelyeket nem a { -brand-name } írt. Ellenőrizze, hogy Ön vagy a rendszergazdája szándékosan vette-e fel őket.
 
-signatures-history-load-failed = Nem sikerült betölteni az előzmény-naplókat: { $error }
 signatures-database-update-finished = Az adatbázis frissítése befejeződött
 signatures-check-again-database-tooltip = Ellenőrzés újra
 signatures-checking-database-tooltip = Ellenőrzés
@@ -863,8 +862,6 @@ signatures-update-history-title = Frissítési előzmények
 signatures-updates-started-lazaret-description = A { -brand-name } alkalmazásból indított frissítések, a legújabb elöl. Válasszon ki egyet az átirata megtekintéséhez.
 signatures-historical-logs-cannot-title = Az előzménynaplók nem olvashatók
 signatures-status-title = Állapot
-signatures-loading-history = Előzmények betöltése…
-signatures-no-updates-started-lazaret = Még nem indítottak frissítést a { -brand-name } alkalmazásból
 signatures-checking-signatures = Az aláírások ellenőrzése…
 signatures-update-not-added-history = A frissítést nem sikerült felvenni az előzmények közé: { $error }
 signatures-update-signatures = Frissítés most
