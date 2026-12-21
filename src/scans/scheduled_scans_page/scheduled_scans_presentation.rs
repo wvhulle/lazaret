@@ -11,7 +11,7 @@ use crate::{
             },
             service_run_journal::{ScanRunFindings, ScanRunHistory},
         },
-        systemd_bus::host_systemd_units::{ServiceRunState, UnitTimestamp},
+        systemd_bus::host_systemd_units::UnitTimestamp,
     },
     shared_widgets::step_timeline::{
         step_evidence_builders::{
@@ -20,8 +20,8 @@ use crate::{
         },
         suggested_remedy_commands::SuggestedRemedy,
         timeline_step_contents::{
-            ActionConsequence, CancelSlot, EvidenceMoment, RunningStep, SettledStep,
-            StepActionButton, StepActionSlot, StepEvidenceRow, TimelineStep,
+            ActionConsequence, EvidenceMoment, SettledStep, StepActionButton, StepActionSlot,
+            StepEvidenceRow, TimelineStep,
         },
     },
     translated_messages,
@@ -266,19 +266,6 @@ fn system_timer_rows(
     ]
 }
 
-const fn scan_unit_is_running(scheduled_scan_evidence: &ScheduledScanEvidence) -> bool {
-    matches!(
-        scheduled_scan_evidence,
-        ScheduledScanEvidence::SystemTimer {
-            scan_service: ScanServiceEvidence::ServiceConfigured {
-                scan_run_state: ServiceRunState::ServiceRunning { .. },
-                ..
-            },
-            ..
-        }
-    )
-}
-
 pub fn scheduled_scan_step<StepAction: StepActionButton>(
     message_catalog: &MessageCatalog,
     scheduled_scan_evidence: &ScheduledScanEvidence,
@@ -312,17 +299,6 @@ pub fn scheduled_scan_step<StepAction: StepActionButton>(
             Vec::new()
         }
     };
-    if scan_unit_is_running(scheduled_scan_evidence) {
-        return TimelineStep::running(
-            translated_messages::scans::scheduled_scan(message_catalog),
-            translated_messages::scans::scheduled_scan_catches_files(message_catalog),
-            translated_messages::scans::scanning_title(message_catalog),
-            RunningStep {
-                evidence_rows,
-                cancel_slot: CancelSlot::NotCancellable,
-            },
-        );
-    }
     TimelineStep::settled(
         translated_messages::scans::scheduled_scan(message_catalog),
         translated_messages::scans::scheduled_scan_catches_files(message_catalog),
@@ -466,7 +442,7 @@ mod scheduled_scans_presentation_tests {
     }
 
     #[test]
-    fn a_running_scan_unit_shows_the_step_in_progress_with_its_rows() {
+    fn a_running_scan_unit_leaves_the_schedule_step_settled_with_its_rows() {
         let message_catalog = &crate::translated_messages::english_catalog();
         let scheduled_step = step_of(
             message_catalog,
@@ -478,8 +454,8 @@ mod scheduled_scans_presentation_tests {
                 },
             }),
         );
-        assert_eq!(scheduled_step.node_state(), StepNodeState::InProgress);
-        assert_eq!(scheduled_step.status_text, "Scanning");
+        assert_ne!(scheduled_step.node_state(), StepNodeState::InProgress);
+        assert_ne!(scheduled_step.status_text, "Scanning");
         assert_eq!(row_value(&scheduled_step, "Folders scanned"), "/tmp");
     }
 

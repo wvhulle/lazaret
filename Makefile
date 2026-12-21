@@ -38,6 +38,7 @@ INSTALLED_DATA_FILES := \
 INSTALLED_ADMIN_SERVICE_FILES := \
 	$(INSTALLED_ADMIN_SERVICE_BINARY) \
 	$(SHARE_DIRECTORY)/polkit-1/actions/$(APPLICATION_ID).policy \
+	$(SHARE_DIRECTORY)/polkit-1/rules.d/$(APPLICATION_ID).rules \
 	$(SHARE_DIRECTORY)/dbus-1/system.d/$(ADMIN_BUS_NAME).conf \
 	$(SHARE_DIRECTORY)/dbus-1/system-services/$(ADMIN_BUS_NAME).service \
 	$(SYSTEM_UNIT_DIRECTORY)/lazaret-clamav-admin.service \
@@ -88,6 +89,7 @@ install-metainfo:
 install-clamav-admin:
 	install -Dm755 $(RELEASE_ADMIN_SERVICE_BINARY) $(INSTALLED_ADMIN_SERVICE_BINARY)
 	install -Dm644 clamav_admin_service/system_files/$(APPLICATION_ID).policy $(SHARE_DIRECTORY)/polkit-1/actions/$(APPLICATION_ID).policy
+	install -Dm644 clamav_admin_service/system_files/$(APPLICATION_ID).rules $(SHARE_DIRECTORY)/polkit-1/rules.d/$(APPLICATION_ID).rules
 	install -Dm644 clamav_admin_service/system_files/$(APPLICATION_ID).ClamavAdmin.conf $(SHARE_DIRECTORY)/dbus-1/system.d/$(ADMIN_BUS_NAME).conf
 	install -Dm644 clamav_admin_service/system_files/$(APPLICATION_ID).ClamavAdmin.service $(SHARE_DIRECTORY)/dbus-1/system-services/$(ADMIN_BUS_NAME).service
 	install -d $(SYSTEM_UNIT_DIRECTORY)

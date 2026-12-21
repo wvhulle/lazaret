@@ -6,10 +6,10 @@ use super::{LONG_WAIT, SHORT_WAIT};
 use crate::vm_journeys::harness::{
     desktop_notifications::{notifications_mentioning, wait_for_notification},
     fixture_corpus::FixtureSample,
-    journey_progress::{SAMPLE_HOME, SAMPLE_PASSWORD, announce_step},
+    journey_progress::{SAMPLE_HOME, announce_step},
     lazaret_application::{ApplicationPage, show_page},
     session_widgets::{SessionWidgets, button, label_containing},
-    sway_windows::{answer_password_prompt, take_screenshot},
+    sway_windows::take_screenshot,
     system_commands::{as_root, journal_text, wait_until},
     ui_messages::{MessageCatalog, findings, scans, text_before_placeholder, widgets, window},
 };
@@ -32,18 +32,17 @@ fn scan_unit_property(property_name: &str) -> String {
     .to_owned()
 }
 
-pub fn run_now_asks_for_password_and_scans(session_widgets: &SessionWidgets) {
-    announce_step("Run Now asks for a password and runs the system scan");
+pub fn run_now_scans_without_a_password(session_widgets: &SessionWidgets) {
+    announce_step("Run Now on the Manual Scan page runs the system scan without a password");
     as_root(&[
         "cp",
         &FixtureSample::EicarInvoice.source_path(),
         SCANNED_FILE,
     ]);
-    show_page(ApplicationPage::ScheduledScans);
+    show_page(ApplicationPage::ManualScan);
     session_widgets.press(&button(scans::run_now_label(
         &MessageCatalog::source_language(),
     )));
-    answer_password_prompt(SAMPLE_PASSWORD);
     wait_until("the system scan finding the file", LONG_WAIT, || {
         journal_text(&["-u", SCAN_UNIT])
             .lines()

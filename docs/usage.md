@@ -61,7 +61,7 @@ See which folders clamonacc watches and whether it blocks detected files or only
 
 <img src="https://lazaret.app/screenshots/scheduled-scans.webp" width="800" alt="Recording of the Scheduled Scans page with the schedule and its next run">
 
-Choose how often Lazaret scans and which targets. Scheduled scans run while Lazaret is closed, and catch up after the computer was off. When your system already has a scan timer, the page shows it and **Run Now** starts it.
+Choose how often Lazaret scans and which targets. Scheduled scans run while Lazaret is closed, and catch up after the computer was off. When your system already has a scan timer, the page shows when it runs next, and the **Manual Scan** page can start it with **Run Now**, without an administrator password.
 
 ## Removable Drives
 

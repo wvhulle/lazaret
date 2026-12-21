@@ -33,6 +33,7 @@ impl TrayStatus {
 pub enum ApplicationPage {
     DatabaseUpdates,
     Detections,
+    ManualScan,
     Quarantine,
     TrustedDetections,
     SentSamples,
@@ -46,6 +47,7 @@ impl ApplicationPage {
         match self {
             Self::DatabaseUpdates => "database-updates",
             Self::Detections => "detections",
+            Self::ManualScan => "manual-scan",
             Self::Quarantine => "quarantine",
             Self::TrustedDetections => "trusted-detections",
             Self::SentSamples => "sent-samples",

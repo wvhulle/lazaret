@@ -271,6 +271,7 @@ fn forwarded_scan_output(scan_output: ScanPageOutput) -> PageNavigationInput {
         ScanPageOutput::ClamavReportConfirmed(report_request) => {
             PageNavigationInput::ClamavReportConfirmed(report_request)
         }
+        ScanPageOutput::EvidenceRefreshRequested => PageNavigationInput::EvidenceRefreshRequested,
     }
 }
 
@@ -813,6 +814,7 @@ impl Component for PageNavigation {
                         .into_owned(),
                 ),
                 file_list_directory: data_directory.clone(),
+                system_bus: system_bus.clone(),
             })
             .forward(sender.input_sender(), forwarded_scan_output);
         let removable_drives_page = RemovableDrivesPage::builder()
@@ -1191,6 +1193,9 @@ impl Component for PageNavigation {
                     .emit(ScheduledScansPageInput::EvidenceGathered(
                         self.gathered_evidence.clone(),
                     ));
+                self.scan_page.emit(ScanPageInput::EvidenceGathered(
+                    self.gathered_evidence.clone(),
+                ));
                 self.detections_page
                     .emit(BackgroundDetectionsPageInput::EvidenceGathered(
                         self.gathered_evidence.clone(),

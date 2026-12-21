@@ -51,7 +51,7 @@ pub fn run_administrator_journey() {
         &eicar_sha256,
     );
     trust_and_allowlists::file_trusted_for_me_can_be_promoted(&session_widgets, &document_sha256);
-    system_scans::run_now_asks_for_password_and_scans(&session_widgets);
+    system_scans::run_now_scans_without_a_password(&session_widgets);
     system_scans::found_malware_is_not_a_scanner_failure(&session_widgets);
     system_scans::scan_journal_line_becomes_detection(&session_widgets);
     system_scans::lazaret_schedule_is_locked_by_system_timer(&session_widgets);

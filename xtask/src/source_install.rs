@@ -16,8 +16,9 @@ const CLAMAV_ADMIN_BINARY: &str = "/usr/libexec/lazaret/lazaret-clamav-admin";
 const COMPILED_SCHEMAS_PATH: &str = "/usr/share/glib-2.0/schemas/gschemas.compiled";
 const DEFAULT_BASE_CLAMD_CONFIG: &str = "/etc/clamav/clamd.conf";
 const MERGED_CLAMD_CONFIG_PATH: &str = "/run/lazaret/clamd.conf";
-const INSTALLED_ADMIN_SERVICE_FILES: [&str; 8] = [
+const INSTALLED_ADMIN_SERVICE_FILES: [&str; 9] = [
     "/usr/share/polkit-1/actions/page.codeberg.wvhulle.Lazaret.policy",
+    "/usr/share/polkit-1/rules.d/page.codeberg.wvhulle.Lazaret.rules",
     "/usr/share/dbus-1/system.d/page.codeberg.wvhulle.Lazaret.ClamavAdmin.conf",
     "/usr/share/dbus-1/system-services/page.codeberg.wvhulle.Lazaret.ClamavAdmin.service",
     "/usr/lib/systemd/system/lazaret-clamav-admin.service",
@@ -217,7 +218,7 @@ mod source_install_tests {
     #[test]
     fn checks_both_binaries_and_every_admin_service_file() {
         let checked_paths = installed_file_paths().collect::<Vec<_>>();
-        assert_eq!(checked_paths.len(), 10);
+        assert_eq!(checked_paths.len(), 11);
         assert!(checked_paths.contains(&APPLICATION_BINARY));
         assert!(checked_paths.contains(&"/usr/lib/systemd/system/lazaret-settings-merge.service"));
     }

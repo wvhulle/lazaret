@@ -18,7 +18,8 @@ use tempfile::NamedTempFile;
 
 use crate::{
     application_window::{
-        application_pages::ApplicationPage, scan_slot_arbiter::DeviceScanActivity,
+        application_pages::ApplicationPage, protection_evidence_refresh::GatheredEvidence,
+        scan_slot_arbiter::DeviceScanActivity,
     },
     host_services::{
         activity_history::activity_history_database::{
@@ -40,25 +41,34 @@ use crate::{
             stored_settings::{application_settings, scanner_backend_preference},
         },
         quarantine_vault::quarantine_entry_database::QuarantineVault,
+        systemd_bus::host_systemd_units::SystemBusAccess,
     },
-    scans::manual_scan_page::{
-        eicar_test_file::{EicarTestFileFailure, written_eicar_test_file},
-        exclusions_page::scan_exclusions_page::{ScanExclusionsSection, ScanExclusionsSectionInit},
-        scan_options_section::{ScanOptionsSection, ScanOptionsSectionInit},
-        scan_page_state::{ScanPageState, ScanStartPermission, ScanStartPermit},
-        scan_profile_selection::{ProfileChoiceRow, ScanProfileChoice, TargetRowsChange},
-        scan_profiles_dialog::{
-            profile_display_text::{describe_profile_store_failure, displayed_profile_name},
-            profile_manager_dialog::{
-                ProfileManagerDialog, ProfileManagerDialogInit, ProfileManagerDialogOutput,
+    scans::{
+        manual_scan_page::{
+            eicar_test_file::{EicarTestFileFailure, written_eicar_test_file},
+            exclusions_page::scan_exclusions_page::{
+                ScanExclusionsSection, ScanExclusionsSectionInit,
             },
-            scan_profile_store::{
-                ProfileStoreFailure, ScanProfile, ScanProfileStore, expanded_profile_targets,
-                run_blocking_profile_task,
+            scan_options_section::{ScanOptionsSection, ScanOptionsSectionInit},
+            scan_page_state::{ScanPageState, ScanStartPermission, ScanStartPermit},
+            scan_profile_selection::{ProfileChoiceRow, ScanProfileChoice, TargetRowsChange},
+            scan_profiles_dialog::{
+                profile_display_text::{describe_profile_store_failure, displayed_profile_name},
+                profile_manager_dialog::{
+                    ProfileManagerDialog, ProfileManagerDialogInit, ProfileManagerDialogOutput,
+                },
+                scan_profile_store::{
+                    ProfileStoreFailure, ScanProfile, ScanProfileStore, expanded_profile_targets,
+                    run_blocking_profile_task,
+                },
             },
+            scan_target_row::{ScanTargetRow, ScanTargetRowInit, ScanTargetRowOutput},
+            scanner_program_trust::{ScannerProgramTrust, scanner_program_trust},
         },
-        scan_target_row::{ScanTargetRow, ScanTargetRowInit, ScanTargetRowOutput},
-        scanner_program_trust::{ScannerProgramTrust, scanner_program_trust},
+        system_scan_section::system_scan_component::{
+            SystemScanSection, SystemScanSectionInit, SystemScanSectionInput,
+            SystemScanSectionOutput, SystemScanToast,
+        },
     },
     shared_widgets::{
         activity_entries::{
@@ -112,6 +122,7 @@ pub struct ScanPageInit {
     pub activity_history: ActivityHistory,
     pub profile_store: ScanProfileStore,
     pub file_list_directory: PathBuf,
+    pub system_bus: SystemBusAccess,
 }
 
 #[derive(Debug)]
@@ -170,6 +181,7 @@ pub struct ScanPage {
     progress_report_throttle: RefreshThrottle,
     recent_scans_group: Controller<ActivityHistoryGroup>,
     exclusions_section: Controller<ScanExclusionsSection>,
+    system_scan_section: Controller<SystemScanSection>,
     toaster: Toaster,
 }
 
@@ -193,6 +205,9 @@ pub enum ScanPageInput {
     CopyResultsRequested,
     ExportResultsRequested,
     ToastRequested(String),
+    SystemScanToastShown(SystemScanToast),
+    EvidenceGathered(GatheredEvidence),
+    EvidenceRefreshRequested,
     QuarantineEntriesChanged,
     ClamavReportConfirmed(ClamavReportRequest),
     HistoryReloadRequested,
@@ -205,6 +220,7 @@ pub enum ScanPageOutput {
     QuarantineEntriesChanged,
     ActivityRecorded,
     ClamavReportConfirmed(ClamavReportRequest),
+    EvidenceRefreshRequested,
 }
 
 #[derive(Debug)]
@@ -841,6 +857,12 @@ impl Component for ScanPage {
                         },
 
                         #[local_ref]
+                        system_scan_widget -> gtk::Box {
+                            #[watch]
+                            set_visible: model.scan_page_state.shows_scan_settings(),
+                        },
+
+                        #[local_ref]
                         recent_scans_widget -> adw::PreferencesGroup {
                             #[watch]
                             set_visible: model.scan_page_state.shows_scan_settings(),
@@ -969,6 +991,23 @@ impl Component for ScanPage {
                     message_catalog: Rc::clone(&message_catalog),
                 })
                 .detach(),
+            system_scan_section: SystemScanSection::builder()
+                .launch(SystemScanSectionInit {
+                    message_catalog: Rc::clone(&message_catalog),
+                    moment_formatters: Rc::clone(&moment_formatters),
+                    system_bus: page_init.system_bus,
+                })
+                .forward(
+                    sender.input_sender(),
+                    |section_output| match section_output {
+                        SystemScanSectionOutput::EvidenceRefreshRequested => {
+                            ScanPageInput::EvidenceRefreshRequested
+                        }
+                        SystemScanSectionOutput::ToastPrepared(prepared_toast) => {
+                            ScanPageInput::SystemScanToastShown(prepared_toast)
+                        }
+                    },
+                ),
             toaster: Toaster::new(&root),
             page_notice: ScanPageNotice::NoNoticeShown,
         };
@@ -977,6 +1016,7 @@ impl Component for ScanPage {
         let found_threat_list = model.found_threat_rows.widget();
         let scan_results_widget = model.scan_results_section.widget();
         let scan_options_widget = model.scan_options_section.widget();
+        let system_scan_widget = model.system_scan_section.widget();
         let recent_scans_widget = model.recent_scans_group.widget();
         let exclusions_widget = model.exclusions_section.widget();
         let widgets = view_output!();
@@ -1078,6 +1118,17 @@ impl Component for ScanPage {
                     .emit(ScanResultsSectionInput::ExportReportRequested);
             }
             ScanPageInput::ToastRequested(toast_message) => self.toaster.toast(&toast_message),
+            ScanPageInput::SystemScanToastShown(system_scan_toast) => {
+                self.toaster
+                    .add_toast(system_scan_toast.shown_toast(&message_catalog));
+            }
+            ScanPageInput::EvidenceGathered(gathered_evidence) => {
+                self.system_scan_section
+                    .emit(SystemScanSectionInput::EvidenceGathered(gathered_evidence));
+            }
+            ScanPageInput::EvidenceRefreshRequested => {
+                let _shell_closed = sender.output(ScanPageOutput::EvidenceRefreshRequested);
+            }
             ScanPageInput::QuarantineEntriesChanged => {
                 let _shell_closed = sender.output(ScanPageOutput::QuarantineEntriesChanged);
             }

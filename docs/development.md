@@ -45,7 +45,7 @@ Each journey boots a desktop session with real ClamAV services and walks through
 | Journey | Covers |
 |---|---|
 | `vm-desktop-user-journey` | What only a real session shows: an on-access block and its alert, Look Up, quarantine, a manual scan from the file manager, a sample on an NFS share, an upload, Update Now during a network outage, and detections made while Lazaret was closed. |
-| `vm-administrator-journey` | What needs the administrator password: trust for all users, Run Now on a system scan timer, and live tuning with refused settings and rollback. |
+| `vm-administrator-journey` | What needs the administrator password: trust for all users, Run Now on a system scan timer without a password, and live tuning with refused settings and rollback. |
 
 Logic such as submission bookkeeping, trust and restore belongs in `cargo test`, where it runs in seconds.
 

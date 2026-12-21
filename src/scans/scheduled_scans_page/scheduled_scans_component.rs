@@ -6,32 +6,19 @@ use relm4::{
 };
 
 use crate::{
-    application_window::{
-        application_pages::ApplicationPage,
-        protection_evidence_refresh::{EvidenceRefresh, GatheredEvidence},
-    },
+    application_window::protection_evidence_refresh::{EvidenceRefresh, GatheredEvidence},
     host_services::{
         activity_history::activity_history_database::ActivityHistory,
         clamav_programs::distribution_install_guides::{
             DistributionFamily, detect_distribution_family,
         },
         desktop::{flatpak_sandbox::SandboxKind, locale_formatting::MomentFormatters},
-        protection_evidence::host_protection_evidence::{
-            ScanServiceEvidence, scan_service_evidence,
-        },
-        systemd_bus::host_systemd_units::{
-            SystemBusAccess, UnitStartOutcome, UserBusAccess, service_unit_snapshot,
-            signal_system_unit, start_system_unit,
-        },
+        systemd_bus::host_systemd_units::{SystemBusAccess, UserBusAccess},
     },
     scans::scheduled_scans_page::{
         scan_schedule_component::{ScanScheduleSection, ScanScheduleSectionInit},
         scheduled_scans_presentation::{ScheduledScanAction, scheduled_scans_page_steps},
         scheduled_scans_state::ScheduledScansPageOutput,
-        system_scan_run::{
-            SystemScanControl, SystemScanStart, SystemScanStop, scan_found_threats,
-            unit_run_toast_text, unit_stop_toast_text,
-        },
     },
     shared_widgets::{
         activity_entries::{
@@ -65,7 +52,6 @@ pub struct ScheduledScansPageInit {
 pub struct ScheduledScansPage {
     pub message_catalog: Rc<MessageCatalog>,
     moment_formatters: Rc<MomentFormatters>,
-    system_bus: SystemBusAccess,
     toaster: Toaster,
     status_rows: FactoryVecDeque<TimelineStepRow<ScheduledScanAction>>,
     distribution_family: DistributionFamily,
@@ -73,7 +59,6 @@ pub struct ScheduledScansPage {
     gathered_evidence: GatheredEvidence,
     schedule_section: Controller<ScanScheduleSection>,
     history_group: Controller<ActivityHistoryGroup>,
-    system_scan_control: SystemScanControl,
 }
 
 #[derive(Debug)]
@@ -83,46 +68,6 @@ pub enum ScheduledScansPageInput {
     EvidenceGathered(GatheredEvidence),
     HistoryReloadRequested,
     StepRequested(TimelineStepRowOutput<ScheduledScanAction>),
-    SystemScanRequested,
-    SystemScanStopRequested,
-}
-
-#[derive(Debug)]
-pub enum ScheduledScansPageCommand {
-    SystemScanFinished {
-        start_outcome: UnitStartOutcome,
-        scan_service: ScanServiceEvidence,
-    },
-    SystemScanStopSent {
-        stop_outcome: UnitStartOutcome,
-    },
-}
-
-const FOUND_THREATS_TOAST_SECONDS: u32 = 10;
-
-fn system_scan_toast(
-    message_catalog: &MessageCatalog,
-    start_outcome: &UnitStartOutcome,
-    scan_service: &ScanServiceEvidence,
-) -> adw::Toast {
-    let run_toast = adw::Toast::builder()
-        .title(unit_run_toast_text(
-            message_catalog,
-            start_outcome,
-            scan_service,
-        ))
-        .use_markup(false)
-        .build();
-    if scan_found_threats(start_outcome, scan_service) {
-        run_toast.set_button_label(Some(&translated_messages::scans::review_button(
-            message_catalog,
-        )));
-        run_toast.set_action_name(Some("win.show-page"));
-        run_toast
-            .set_action_target_value(Some(&ApplicationPage::Detections.page_name().to_variant()));
-        run_toast.set_timeout(FOUND_THREATS_TOAST_SECONDS);
-    }
-    run_toast
 }
 
 impl ScheduledScansPage {
@@ -135,11 +80,6 @@ impl ScheduledScansPage {
 
     fn show_status_steps(&mut self) {
         let message_catalog = Rc::clone(&self.message_catalog);
-        let _moment_formatters = &self.moment_formatters;
-        let _moment_formatters = &self.moment_formatters;
-        let _moment_formatters = &self.moment_formatters;
-        let _moment_formatters = &self.moment_formatters;
-        let _moment_formatters = &self.moment_formatters;
         let moment_formatters = Rc::clone(&self.moment_formatters);
         let GatheredEvidence::Gathered {
             protection_evidence,
@@ -167,7 +107,7 @@ impl Component for ScheduledScansPage {
     type Init = ScheduledScansPageInit;
     type Input = ScheduledScansPageInput;
     type Output = ScheduledScansPageOutput;
-    type CommandOutput = ScheduledScansPageCommand;
+    type CommandOutput = ();
 
     view! {
         adw::ToastOverlay {
@@ -197,58 +137,6 @@ impl Component for ScheduledScansPage {
                     add_named[Some(LOADED_PAGE_NAME)] = &adw::PreferencesPage {
                         add: status_group,
 
-                    adw::PreferencesGroup {
-                        set_title: &translated_messages::scans::system_scan_title(&model.message_catalog),
-                        #[watch]
-                        set_description: Some(&gtk::glib::markup_escape_text(&model.system_scan_control.group_description(&model.message_catalog))),
-                        #[watch]
-                        set_visible: model.system_scan_control.shows_system_scan(),
-
-                        adw::ActionRow {
-                            set_use_markup: false,
-                            #[watch]
-                            set_visible: model.system_scan_control.shows_run_status(),
-                            #[watch]
-                            set_title: &model.system_scan_control.run_status_title(&model.message_catalog),
-                            #[watch]
-                            set_subtitle: &model
-                                .system_scan_control
-                                .run_started_at()
-                                .map(|started_at| translated_messages::scans::started_at(&model.message_catalog, model.moment_formatters.exact_moment_text(started_at)))
-                                .unwrap_or_default(),
-
-                            add_prefix = &adw::Spinner {
-                                set_halign: gtk::Align::Center,
-                                set_valign: gtk::Align::Center,
-                            },
-
-                            add_suffix = &gtk::Button {
-                                set_label: &translated_messages::scans::stop_scan_label(&model.message_catalog),
-                                set_tooltip_text: Some(&translated_messages::scans::stop_scan_tooltip(&model.message_catalog)),
-                                set_valign: gtk::Align::Center,
-                                add_css_class: "destructive-action",
-                                #[watch]
-                                set_sensitive: model.system_scan_control.accepts_stop(),
-                                connect_clicked => ScheduledScansPageInput::SystemScanStopRequested,
-                            },
-                        },
-
-                        adw::ActionRow {
-                            set_use_markup: false,
-                            set_title: &translated_messages::scans::folders_scanned_title(&model.message_catalog),
-                            #[watch]
-                            set_subtitle: &model.system_scan_control.scanned_folders_text(&model.message_catalog),
-
-                            add_suffix = &gtk::Button {
-                                set_label: &translated_messages::scans::run_now_label(&model.message_catalog),
-                                set_valign: gtk::Align::Center,
-                                #[watch]
-                                set_sensitive: model.system_scan_control.accepts_run(),
-                                connect_clicked => ScheduledScansPageInput::SystemScanRequested,
-                            },
-                        },
-                    },
-
                         add: model.schedule_section.widget(),
                         add: model.history_group.widget(),
                     },
@@ -274,7 +162,6 @@ impl Component for ScheduledScansPage {
         let model = Self {
             message_catalog: Rc::clone(&message_catalog),
             moment_formatters: Rc::clone(&moment_formatters),
-            system_bus: system_bus.clone(),
             toaster: Toaster::new(&root),
             status_rows: FactoryVecDeque::builder()
                 .launch(
@@ -296,7 +183,7 @@ impl Component for ScheduledScansPage {
                     message_catalog: Rc::clone(&message_catalog),
                     moment_formatters: Rc::clone(&moment_formatters),
                     sandbox_kind,
-                    system_bus: system_bus.clone(),
+                    system_bus,
                     user_bus,
                 })
                 .detach(),
@@ -312,7 +199,6 @@ impl Component for ScheduledScansPage {
                     ),
                 })
                 .detach(),
-            system_scan_control: SystemScanControl::new(),
         };
         let status_group = &model.status_rows.widget().clone();
         let status_loading_page = &loading_status_page(
@@ -338,14 +224,6 @@ impl Component for ScheduledScansPage {
                 self.evidence_refresh = evidence_refresh;
             }
             ScheduledScansPageInput::EvidenceGathered(gathered_evidence) => {
-                if let GatheredEvidence::Gathered {
-                    protection_evidence,
-                    ..
-                } = &gathered_evidence
-                {
-                    self.system_scan_control
-                        .evidence_gathered(protection_evidence);
-                }
                 self.gathered_evidence = gathered_evidence;
                 self.show_status_steps();
                 self.history_group
@@ -367,78 +245,6 @@ impl Component for ScheduledScansPage {
                         &message_catalog,
                     ),
                 ));
-            }
-            ScheduledScansPageInput::SystemScanRequested => {
-                match self.system_scan_control.run_requested() {
-                    SystemScanStart::StartServiceUnit { service_unit } => {
-                        let system_bus = self.system_bus.clone();
-                        sender.oneshot_command(async move {
-                            let start_outcome = start_system_unit(&system_bus, service_unit).await;
-                            ScheduledScansPageCommand::SystemScanFinished {
-                                start_outcome,
-                                scan_service: scan_service_evidence(
-                                    service_unit_snapshot(&system_bus, service_unit).await,
-                                ),
-                            }
-                        });
-                    }
-                    SystemScanStart::NothingToStart => {}
-                }
-            }
-            ScheduledScansPageInput::SystemScanStopRequested => {
-                match self.system_scan_control.stop_requested() {
-                    SystemScanStop::StopServiceUnit { service_unit } => {
-                        let system_bus = self.system_bus.clone();
-                        sender.oneshot_command(async move {
-                            ScheduledScansPageCommand::SystemScanStopSent {
-                                stop_outcome: signal_system_unit(
-                                    &system_bus,
-                                    service_unit,
-                                    rustix::process::Signal::TERM.as_raw(),
-                                )
-                                .await,
-                            }
-                        });
-                    }
-                    SystemScanStop::NothingToStop => {}
-                }
-            }
-        }
-    }
-
-    fn update_cmd(
-        &mut self,
-        page_command: ScheduledScansPageCommand,
-        sender: ComponentSender<Self>,
-        _root: &Self::Root,
-    ) {
-        let message_catalog = Rc::clone(&self.message_catalog);
-        match page_command {
-            ScheduledScansPageCommand::SystemScanFinished {
-                start_outcome,
-                scan_service,
-            } => {
-                self.system_scan_control.run_finished();
-                self.toaster.add_toast(system_scan_toast(
-                    &message_catalog,
-                    &start_outcome,
-                    &scan_service,
-                ));
-                let _shell_closed =
-                    sender.output(ScheduledScansPageOutput::EvidenceRefreshRequested);
-            }
-            ScheduledScansPageCommand::SystemScanStopSent { stop_outcome } => {
-                if let Some(stop_failure_text) =
-                    unit_stop_toast_text(&message_catalog, &stop_outcome)
-                {
-                    self.system_scan_control.stop_refused();
-                    self.toaster.add_toast(
-                        adw::Toast::builder()
-                            .title(stop_failure_text)
-                            .use_markup(false)
-                            .build(),
-                    );
-                }
             }
         }
     }

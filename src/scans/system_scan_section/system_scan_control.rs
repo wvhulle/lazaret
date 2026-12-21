@@ -341,7 +341,7 @@ pub fn unit_run_toast_text(
 }
 
 #[cfg(test)]
-mod system_scan_run_tests {
+mod system_scan_control_tests {
     use super::*;
     use crate::host_services::{
         protection_evidence::{
