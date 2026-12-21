@@ -100,14 +100,6 @@ impl Component for SystemChangesGroup {
         adw::PreferencesGroup {
             set_title: &translated_messages::widgets::system_changes_title(&model.message_catalog),
             set_description: Some(&group_init.group_description),
-            #[wrap(Some)]
-            set_header_suffix = &gtk::Button {
-                set_icon_name: "view-refresh-symbolic",
-                set_tooltip_text: Some(&translated_messages::widgets::refresh_tooltip(&model.message_catalog)),
-                set_valign: gtk::Align::Center,
-                add_css_class: "flat",
-                connect_clicked => SystemChangesGroupInput::ReloadRequested,
-            },
 
             #[local_ref]
             system_change_list -> gtk::ListBox {

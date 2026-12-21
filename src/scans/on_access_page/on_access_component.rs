@@ -269,6 +269,8 @@ impl Component for OnAccessPage {
             OnAccessPageInput::EvidenceGathered(gathered_evidence) => {
                 self.gathered_evidence = gathered_evidence;
                 self.show_status_steps();
+                self.system_changes_group
+                    .emit(SystemChangesGroupInput::ReloadRequested);
             }
             OnAccessPageInput::SettingsNoticeReceived(settings_notice) => {
                 self.toaster.add_toast(engine_settings_notice_toast(

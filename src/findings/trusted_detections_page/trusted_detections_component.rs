@@ -236,6 +236,8 @@ impl Component for TrustedDetectionsPage {
             TrustedDetectionsPageInput::EvidenceGathered(gathered_evidence) => {
                 self.gathered_evidence = gathered_evidence;
                 self.show_status_steps();
+                self.trust_changes_group
+                    .emit(SystemChangesGroupInput::ReloadRequested);
             }
             TrustedDetectionsPageInput::StepRequested(TimelineStepRowOutput::ActionChosen(
                 chosen_action,

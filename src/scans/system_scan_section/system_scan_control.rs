@@ -210,27 +210,25 @@ impl SystemScanControl {
         }
     }
 
-    pub fn scanned_folders_text(&self, message_catalog: &MessageCatalog) -> String {
-        match &self.scan_availability {
-            SystemScanAvailability::SystemScanService {
-                scanned_folders, ..
-            } if !scanned_folders.is_empty() => scanned_folders.join(", "),
-            SystemScanAvailability::SystemScanService { .. } => {
-                translated_messages::scans::unit_names_no_folders(message_catalog)
-            }
-            SystemScanAvailability::NoSystemScanService => String::new(),
-        }
-    }
-
     pub fn group_description(&self, message_catalog: &MessageCatalog) -> String {
         match &self.scan_availability {
             SystemScanAvailability::SystemScanService {
+                daemon_answering: true,
+                scanned_folders,
+                ..
+            } if scanned_folders.is_empty() => {
+                translated_messages::scans::unit_names_no_folders(message_catalog)
+            }
+            SystemScanAvailability::SystemScanService {
                 service_unit,
                 daemon_answering: true,
+                scanned_folders,
                 ..
-            } => {
-                translated_messages::scans::system_scan_service_unit(message_catalog, service_unit)
-            }
+            } => translated_messages::scans::system_scan_service_unit(
+                message_catalog,
+                service_unit,
+                scanned_folders.join(", "),
+            ),
             SystemScanAvailability::SystemScanService {
                 daemon_answering: false,
                 ..
@@ -499,11 +497,12 @@ mod system_scan_control_tests {
     }
 
     #[test]
-    fn the_scanned_folders_come_from_the_scan_unit() {
+    fn the_description_names_the_folders_of_the_scan_unit() {
         let message_catalog = &crate::translated_messages::english_catalog();
-        assert_eq!(
-            control_with(&healthy_evidence()).scanned_folders_text(message_catalog),
-            "/tmp, /var/tmp"
+        assert!(
+            control_with(&healthy_evidence())
+                .group_description(message_catalog)
+                .ends_with(": /tmp, /var/tmp.")
         );
     }
 

@@ -96,10 +96,8 @@ pub fn scan_journal_line_becomes_detection(session_widgets: &SessionWidgets) {
 pub fn lazaret_schedule_is_locked_by_system_timer(session_widgets: &SessionWidgets) {
     announce_step("the Lazaret schedule is locked because the system has a timer");
     show_page(ApplicationPage::ScheduledScans);
-    session_widgets.await_shown(&label_containing(text_before_placeholder(
-        |schedule_text| {
-            scans::system_already_runs_scheduled(&MessageCatalog::source_language(), schedule_text)
-        },
+    session_widgets.await_shown(&label_containing(scans::system_scan_timer_settings(
+        &MessageCatalog::source_language(),
     )));
     let _locked_toggle_pressed = session_widgets.try_press_within(
         &WidgetTarget::label(scans::enable_scheduled_scans_title(

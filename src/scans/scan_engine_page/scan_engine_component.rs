@@ -290,6 +290,8 @@ impl Component for ScanEnginePage {
             ScanEnginePageInput::EvidenceGathered(gathered_evidence) => {
                 self.gathered_evidence = gathered_evidence;
                 self.show_status_steps();
+                self.system_changes_group
+                    .emit(SystemChangesGroupInput::ReloadRequested);
                 Self::inspect_socket(sandbox_kind, &sender);
             }
             ScanEnginePageInput::SettingsNoticeReceived(settings_notice) => {

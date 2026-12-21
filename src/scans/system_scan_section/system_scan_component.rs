@@ -118,6 +118,14 @@ impl Component for SystemScanSection {
                 set_description: Some(&gtk::glib::markup_escape_text(&model.system_scan_control.group_description(&model.message_catalog))),
                 #[watch]
                 set_visible: model.system_scan_control.shows_system_scan(),
+                #[wrap(Some)]
+                set_header_suffix = &gtk::Button {
+                    set_label: &translated_messages::scans::run_now_label(&model.message_catalog),
+                    set_valign: gtk::Align::Center,
+                    #[watch]
+                    set_sensitive: model.system_scan_control.accepts_run(),
+                    connect_clicked => SystemScanSectionInput::RunRequested,
+                },
 
                 adw::ActionRow {
                     set_use_markup: false,
@@ -145,21 +153,6 @@ impl Component for SystemScanSection {
                         #[watch]
                         set_sensitive: model.system_scan_control.accepts_stop(),
                         connect_clicked => SystemScanSectionInput::StopRequested,
-                    },
-                },
-
-                adw::ActionRow {
-                    set_use_markup: false,
-                    set_title: &translated_messages::scans::folders_scanned_title(&model.message_catalog),
-                    #[watch]
-                    set_subtitle: &model.system_scan_control.scanned_folders_text(&model.message_catalog),
-
-                    add_suffix = &gtk::Button {
-                        set_label: &translated_messages::scans::run_now_label(&model.message_catalog),
-                        set_valign: gtk::Align::Center,
-                        #[watch]
-                        set_sensitive: model.system_scan_control.accepts_run(),
-                        connect_clicked => SystemScanSectionInput::RunRequested,
                     },
                 },
             },

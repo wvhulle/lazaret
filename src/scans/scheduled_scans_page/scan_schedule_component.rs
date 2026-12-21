@@ -104,24 +104,6 @@ fn describe_timer_state(
     }
 }
 
-fn describe_system_schedule(
-    message_catalog: &MessageCatalog,
-    moment_formatters: &MomentFormatters,
-    next_run: UnitTimestamp,
-) -> String {
-    match next_run {
-        UnitTimestamp::RecordedAt { recorded_at } => {
-            translated_messages::scans::system_already_runs_scheduled(
-                message_catalog,
-                moment_formatters.exact_moment_text(recorded_at),
-            )
-        }
-        UnitTimestamp::NeverRecorded => {
-            translated_messages::scans::system_scan_timer_settings(message_catalog)
-        }
-    }
-}
-
 fn describe_user_timer(
     message_catalog: &MessageCatalog,
     moment_formatters: &MomentFormatters,
@@ -150,8 +132,8 @@ fn describe_schedule_group(
         SystemScheduleOwner::NoSystemTimer => {
             describe_user_timer(message_catalog, moment_formatters, user_timer_view)
         }
-        SystemScheduleOwner::SystemTimerExists { next_run } => {
-            describe_system_schedule(message_catalog, moment_formatters, *next_run)
+        SystemScheduleOwner::SystemTimerExists => {
+            translated_messages::scans::system_scan_timer_settings(message_catalog)
         }
         SystemScheduleOwner::SystemTimerUnknown(inspection_failure) => {
             translated_messages::scans::system_timer_unknown(message_catalog, inspection_failure)
@@ -241,15 +223,13 @@ fn schedule_row_specs(message_catalog: &MessageCatalog) -> Vec<PreferenceRowSpec
 pub enum SystemScheduleOwner {
     InspectingSystemTimer,
     NoSystemTimer,
-    SystemTimerExists { next_run: UnitTimestamp },
+    SystemTimerExists,
     SystemTimerUnknown(SystemdBusFailure),
 }
 
 pub fn system_schedule_owner(timer_snapshot: TimerUnitSnapshot) -> SystemScheduleOwner {
     match timer_snapshot {
-        TimerUnitSnapshot::LoadedTimer { next_run, .. } => {
-            SystemScheduleOwner::SystemTimerExists { next_run }
-        }
+        TimerUnitSnapshot::LoadedTimer { .. } => SystemScheduleOwner::SystemTimerExists,
         TimerUnitSnapshot::TimerNotFound => SystemScheduleOwner::NoSystemTimer,
         TimerUnitSnapshot::SystemdUnreachable(inspection_failure) => {
             SystemScheduleOwner::SystemTimerUnknown(inspection_failure)
@@ -502,7 +482,7 @@ mod scan_schedule_component_tests {
                         next_run: UnitTimestamp::NeverRecorded,
                         last_trigger: UnitTimestamp::NeverRecorded,
                     }),
-                    SystemScheduleOwner::SystemTimerExists { .. }
+                    SystemScheduleOwner::SystemTimerExists
                 ));
             });
     }
@@ -524,9 +504,7 @@ mod scan_schedule_component_tests {
             system_schedule_owner(TimerUnitSnapshot::SystemdUnreachable(
                 SystemdBusFailure::BusCallFailed(zbus::Error::InvalidReply),
             )),
-            SystemScheduleOwner::SystemTimerExists {
-                next_run: UnitTimestamp::NeverRecorded,
-            },
+            SystemScheduleOwner::SystemTimerExists,
         ]
         .iter()
         .for_each(|system_schedule_owner| {
