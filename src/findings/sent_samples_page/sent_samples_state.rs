@@ -212,13 +212,6 @@ pub struct OfferedTarget {
     pub upload_activity: UploadActivity,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SendAvailability {
-    SendableNow,
-    NothingToSend,
-    EveryTargetUploading,
-}
-
 pub fn entry_upload_key(
     entry_record: &QuarantineEntryRecord,
     submission_target: SubmissionTarget,
@@ -244,19 +237,6 @@ pub fn offered_target_activities(
             })
         })
         .collect()
-}
-
-pub fn send_availability(offered_activities: &[OfferedTarget]) -> SendAvailability {
-    if offered_activities.is_empty() {
-        SendAvailability::NothingToSend
-    } else if offered_activities
-        .iter()
-        .any(|offered_target| offered_target.upload_activity == UploadActivity::UploadIdle)
-    {
-        SendAvailability::SendableNow
-    } else {
-        SendAvailability::EveryTargetUploading
-    }
 }
 
 #[cfg(test)]
@@ -461,37 +441,6 @@ mod submissions_state_tests {
                 UploadActivity::UploadRunning,
                 UploadActivity::UploadIdle
             ]
-        );
-        assert_eq!(
-            send_availability(&offered_activities),
-            SendAvailability::SendableNow
-        );
-        [
-            SubmissionTarget::ClamavFalsePositive,
-            SubmissionTarget::VirusTotalSample,
-        ]
-        .into_iter()
-        .for_each(|submission_target| {
-            uploads_in_flight
-                .start_upload(UploadKey::for_target(&"b".repeat(64), submission_target))
-                .expect("other uploads");
-        });
-        assert_eq!(
-            send_availability(&offered_target_activities(
-                &entry_record,
-                &uploads_in_flight
-            )),
-            SendAvailability::EveryTargetUploading
-        );
-        assert_eq!(
-            send_availability(&offered_target_activities(
-                &quarantined_entry(
-                    ThreatIdentity::BlockedByOnAccess,
-                    RecordedPayloadHash::IntegrityUnknown
-                ),
-                &uploads_in_flight
-            )),
-            SendAvailability::NothingToSend
         );
     }
 

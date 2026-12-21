@@ -1,4 +1,3 @@
-pub mod quarantined_candidate_row;
 pub mod sent_samples_component;
 pub mod sent_samples_presentation;
 pub mod sent_samples_state;

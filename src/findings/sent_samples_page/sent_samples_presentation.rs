@@ -1,10 +1,6 @@
 use crate::{
-    findings::sent_samples_page::{
-        sent_samples_state::{
-            CandidateListing, ProgressFilter, SendAvailability, ServiceFilter, SubmissionFilters,
-            SubmissionListing, offered_target_activities, send_availability,
-        },
-        uploads_in_flight::UploadsInFlight,
+    findings::sent_samples_page::sent_samples_state::{
+        CandidateListing, ProgressFilter, ServiceFilter, SubmissionFilters, SubmissionListing,
     },
     host_services::{
         activity_history::submission_history_store::{
@@ -12,16 +8,9 @@ use crate::{
             SignatureDatabaseVersion, SubmissionKind, SubmissionProgress, SubmissionRecord,
             SubmissionService, SubmissionState, SubmissionTarget, VirusTotalSampleStatus,
         },
-        clamav_scanner::scanner_output_parser::{displayed_threat_name, sanitize_scanner_line},
+        clamav_scanner::scanner_output_parser::sanitize_scanner_line,
         desktop::locale_formatting::MomentFormatters,
-        quarantine_vault::{
-            quarantine_entry_database::QuarantineEntryRecord,
-            quarantine_file_moves::RecordedPayloadHash,
-        },
-        sample_submissions::{
-            remote_status_refresh::{RemoteRefreshFailure, RemoteRefreshSummary},
-            submission_samples::shown_file_name,
-        },
+        sample_submissions::remote_status_refresh::{RemoteRefreshFailure, RemoteRefreshSummary},
         threat_intel::file_reputation_check::{
             describe_bazaar_failure, describe_virustotal_failure,
         },
@@ -201,47 +190,6 @@ pub fn submitted_row_view(
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CandidateRowView {
-    pub entry_id: i64,
-    pub row_title: String,
-    pub row_subtitle: String,
-    pub send_availability: SendAvailability,
-}
-
-impl CandidateRowView {
-    pub const fn allows_sending(&self) -> bool {
-        matches!(self.send_availability, SendAvailability::SendableNow)
-    }
-}
-
-pub fn candidate_row_view(
-    message_catalog: &MessageCatalog,
-    entry_record: &QuarantineEntryRecord,
-    uploads_in_flight: &UploadsInFlight,
-) -> CandidateRowView {
-    let detection_text = displayed_threat_name(message_catalog, &entry_record.threat_identity);
-    CandidateRowView {
-        entry_id: entry_record.entry_id,
-        row_title: shown_file_name(&entry_record.original_path),
-        row_subtitle: match &entry_record.payload_hash {
-            RecordedPayloadHash::KnownSha256 { sha256_hex } => {
-                format!("{detection_text} · {}", short_hash(sha256_hex))
-            }
-            RecordedPayloadHash::IntegrityUnknown => {
-                translated_messages::findings::integrity_unknown_candidate(
-                    message_catalog,
-                    &detection_text,
-                )
-            }
-        },
-        send_availability: send_availability(&offered_target_activities(
-            entry_record,
-            uploads_in_flight,
-        )),
-    }
-}
-
 pub fn service_filter_label(
     message_catalog: &MessageCatalog,
     service_filter: ServiceFilter,
@@ -319,19 +267,16 @@ pub fn empty_submissions_text(
     }
 }
 
-pub fn empty_candidates_text(
+pub fn unavailable_candidate_text(
     message_catalog: &MessageCatalog,
     candidate_listing: &CandidateListing,
 ) -> String {
     match candidate_listing {
-        CandidateListing::CandidatesLoading => {
-            translated_messages::findings::candidates_loading(message_catalog)
-        }
-        CandidateListing::CandidatesLoaded(_) => {
-            translated_messages::findings::quarantine_empty_sent(message_catalog)
-        }
         CandidateListing::CandidatesFailed(quarantine_failure) => {
             describe_quarantine_failure(message_catalog, quarantine_failure)
+        }
+        CandidateListing::CandidatesLoading | CandidateListing::CandidatesLoaded(_) => {
+            translated_messages::findings::file_no_longer_quarantine(message_catalog)
         }
     }
 }
@@ -374,17 +319,12 @@ pub fn refresh_summary_text(
 
 #[cfg(test)]
 mod submissions_presentation_tests {
-    use std::path::PathBuf;
-
-    use bytesize::ByteSize;
     use jiff::Timestamp;
 
     use super::*;
     use crate::host_services::{
         activity_history::submission_history_store::SubmittedFile,
-        clamav_scanner::scanner_output_parser::ThreatIdentity,
         protection_evidence::protection_evidence_fixtures::english_formatters,
-        quarantine_vault::quarantine_entry_database::StoredDetectionDate,
         threat_intel::malware_bazaar_client::MalwareBazaarFailure,
     };
 
@@ -484,33 +424,6 @@ mod submissions_presentation_tests {
             row_view.entry_link,
             RemoteEntryLink::RemoteEntryAt { entry_url } if entry_url.starts_with("https://www.virustotal.com/gui/file/")
         ));
-    }
-
-    #[test]
-    fn an_unhashed_candidate_cannot_be_sent() {
-        let message_catalog = &crate::translated_messages::english_catalog();
-        let candidate_view = candidate_row_view(
-            message_catalog,
-            &QuarantineEntryRecord {
-                entry_id: 5,
-                original_path: PathBuf::from("/home/user/old.bin"),
-                quarantine_path: PathBuf::from("/vault/old"),
-                threat_identity: ThreatIdentity::Signature {
-                    signature_name: "Legacy.Test".to_owned(),
-                },
-                detection_date: StoredDetectionDate::from("2020-01-01T00:00:00Z".to_owned()),
-                file_size: ByteSize::b(3),
-                payload_hash: RecordedPayloadHash::IntegrityUnknown,
-                original_permissions: 0o644,
-            },
-            &UploadsInFlight::default(),
-        );
-        assert_eq!(candidate_view.row_title, "old.bin");
-        assert_eq!(
-            candidate_view.send_availability,
-            SendAvailability::NothingToSend
-        );
-        assert!(candidate_view.row_subtitle.contains("No usable hash"));
     }
 
     #[test]

@@ -14,15 +14,16 @@ use relm4::{
 
 use crate::{
     application_window::{
-        application_actions::ONLINE_SERVICES_ACTION, sidebar_area_status::sent_samples_summary,
+        application_actions::ONLINE_SERVICES_ACTION,
+        application_pages::ApplicationPage,
+        page_links::{SHOW_PAGE_ACTION, page_target},
+        sidebar_area_status::sent_samples_summary,
     },
     findings::sent_samples_page::{
-        quarantined_candidate_row::{
-            QuarantinedCandidateRow, QuarantinedCandidateRowInit, QuarantinedCandidateRowOutput,
-        },
         sent_samples_presentation::{
-            candidate_row_view, empty_candidates_text, empty_submissions_text, filter_summary_text,
-            progress_filter_label, refresh_summary_text, service_filter_label, submitted_row_view,
+            empty_submissions_text, filter_summary_text, progress_filter_label,
+            refresh_summary_text, service_filter_label, submitted_row_view,
+            unavailable_candidate_text,
         },
         sent_samples_state::{
             CandidateListing, PROGRESS_FILTER_CHOICES, SERVICE_FILTER_CHOICES,
@@ -109,7 +110,6 @@ pub struct SentSamplesPage {
     service_access: KnownServiceAccess,
     uploads_in_flight: UploadsInFlight,
     submitted_rows: FactoryVecDeque<SubmittedEntryRow>,
-    candidate_rows: FactoryVecDeque<QuarantinedCandidateRow>,
 }
 
 #[derive(Debug)]
@@ -291,25 +291,6 @@ impl SentSamplesPage {
             });
     }
 
-    fn show_candidate_rows(&mut self) {
-        let message_catalog = Rc::clone(&self.message_catalog);
-        let mut row_guard = self.candidate_rows.guard();
-        row_guard.clear();
-        self.candidate_listing
-            .listed_candidates()
-            .iter()
-            .for_each(|listed_candidate| {
-                row_guard.push_back(QuarantinedCandidateRowInit {
-                    row_view: candidate_row_view(
-                        &message_catalog,
-                        listed_candidate,
-                        &self.uploads_in_flight,
-                    ),
-                    message_catalog: Rc::clone(&message_catalog),
-                });
-            });
-    }
-
     fn targets_needing_key(&self) -> Vec<SubmissionTarget> {
         [
             self.service_access
@@ -461,7 +442,6 @@ impl SentSamplesPage {
         sender: &ComponentSender<Self>,
     ) {
         self.uploads_in_flight.finish_upload(upload_key);
-        self.show_candidate_rows();
         Self::report_upload_notice(sender, outcome_text);
         self.reload_submissions(sender);
     }
@@ -473,10 +453,7 @@ impl SentSamplesPage {
     ) -> Option<UploadKey> {
         let message_catalog = Rc::clone(&self.message_catalog);
         match self.uploads_in_flight.start_upload(upload_key) {
-            Ok(admitted_key) => {
-                self.show_candidate_rows();
-                Some(admitted_key)
-            }
+            Ok(admitted_key) => Some(admitted_key),
             Err(upload_refusal) => {
                 Self::report_upload_notice(
                     sender,
@@ -619,15 +596,18 @@ impl Component for SentSamplesPage {
                             connect_clicked => SentSamplesPageInput::MissedMalwareReportRequested,
                         },
 
-                        #[local_ref]
-                        candidate_list -> gtk::ListBox {
+                        gtk::ListBox {
                             add_css_class: "boxed-list",
                             set_selection_mode: gtk::SelectionMode::None,
-                            #[wrap(Some)]
-                            #[local_ref]
-                            set_placeholder = candidate_placeholder -> adw::ActionRow {
-                                #[watch]
-                                set_title: &empty_candidates_text(&model.message_catalog, &model.candidate_listing),
+                            adw::ActionRow {
+                                set_use_markup: false,
+                                set_activatable: true,
+                                set_title: &translated_messages::findings::send_from_quarantine_entry(&model.message_catalog),
+                                set_action_name: Some(SHOW_PAGE_ACTION),
+                                set_action_target_value: Some(&page_target(ApplicationPage::Quarantine)),
+                                add_suffix = &gtk::Image {
+                                    set_icon_name: Some("go-next-symbolic"),
+                                },
                             },
                         },
                     },
@@ -705,25 +685,13 @@ impl Component for SentSamplesPage {
                         SentSamplesPageInput::RemoteEntryRequested(entry_url)
                     }
                 }),
-            candidate_rows: FactoryVecDeque::builder()
-                .launch(gtk::ListBox::default())
-                .forward(sender.input_sender(), |row_output| match row_output {
-                    QuarantinedCandidateRowOutput::SubmissionRequested { entry_id } => {
-                        SentSamplesPageInput::EntrySubmissionRequested { entry_id }
-                    }
-                }),
         };
         model.reload_submissions(&sender);
         model.reload_candidates(&sender);
         let submitted_list = model.submitted_rows.widget();
-        let candidate_list = model.candidate_rows.widget();
         let submitted_placeholder = &empty_placeholder_row(&empty_submissions_text(
             &message_catalog,
             &model.submission_listing,
-        ));
-        let candidate_placeholder = &empty_placeholder_row(&empty_candidates_text(
-            &message_catalog,
-            &model.candidate_listing,
         ));
         register_filter_actions(&root, &sender);
         model.report_tally(&sender);
@@ -780,17 +748,23 @@ impl Component for SentSamplesPage {
             SentSamplesPageInput::EntrySubmissionRequested { entry_id } => {
                 match self.candidate_listing.candidate_with_id(entry_id) {
                     Some(entry_record) => self.offer_targets_for(entry_record, root, &sender),
-                    None => self.toaster.add_toast(plain_text_toast(
-                        &translated_messages::findings::file_no_longer_quarantine(&message_catalog),
-                    )),
+                    None => self
+                        .toaster
+                        .add_toast(plain_text_toast(&unavailable_candidate_text(
+                            &message_catalog,
+                            &self.candidate_listing,
+                        ))),
                 }
             }
             SentSamplesPageInput::QuarantinedFileSubmissionRequested { original_path } => {
                 match self.candidate_listing.newest_candidate_from(&original_path) {
                     Some(entry_record) => self.offer_targets_for(entry_record, root, &sender),
-                    None => self.toaster.add_toast(plain_text_toast(
-                        &translated_messages::findings::file_no_longer_quarantine(&message_catalog),
-                    )),
+                    None => self
+                        .toaster
+                        .add_toast(plain_text_toast(&unavailable_candidate_text(
+                            &message_catalog,
+                            &self.candidate_listing,
+                        ))),
                 }
             }
             SentSamplesPageInput::TargetChosen(chosen_target) => {
@@ -880,7 +854,6 @@ impl Component for SentSamplesPage {
                         CandidateListing::CandidatesFailed(quarantine_failure)
                     }
                 };
-                self.show_candidate_rows();
             }
             SentSamplesPageCommand::ClamavSampleRead {
                 clamav_report,
