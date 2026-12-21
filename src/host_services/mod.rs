@@ -6,6 +6,7 @@ pub mod clamav_programs;
 pub mod clamav_scanner;
 pub mod desktop;
 pub mod detection_journal;
+pub mod file_watch;
 pub mod lazaret_database;
 pub mod protection_evidence;
 pub mod protection_status_publisher;

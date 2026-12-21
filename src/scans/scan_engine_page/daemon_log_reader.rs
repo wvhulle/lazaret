@@ -5,14 +5,14 @@ use std::{
 };
 
 use bytesize::ByteSize;
-use futures::{Stream, StreamExt, stream};
-use inotify::{Inotify, WatchMask};
+use futures::{Stream, StreamExt, future::ready, stream};
 use tokio::task::spawn_blocking;
 
 use crate::host_services::{
     blocking_iterator_stream::blocking_iterator_stream,
     clamav_scanner::clamd_log_lines::{ClamdLogLine, parse_clamd_log_text},
     desktop::flatpak_sandbox::{SandboxKind, readable_host_path},
+    file_watch::watched_path_changes::{WatchedPath, WatchedPathEvent, watched_path_changes},
     systemd_journal::{
         service_log_contents::{SHOWN_LOG_LINE_COUNT, ServiceLogContents, read_unit_journal_log},
         unit_journal_reader::appended_unit_entries,
@@ -21,7 +21,6 @@ use crate::host_services::{
 
 const DAEMON_LOG_WATCH_THREAD: &str = "daemon-log-watch";
 const CHANGE_BURST_SIZE: usize = 64;
-const INOTIFY_BUFFER_SIZE: usize = 4096;
 const LOG_TAIL_SIZE: ByteSize = ByteSize::kib(256);
 const DEFAULT_LOG_PATHS: [&str; 2] = ["/var/log/clamav/clamd.log", "/var/log/clamd.log"];
 const CLAMD_CONFIG_PATHS: [&str; 3] = [
@@ -92,58 +91,34 @@ fn read_configured_log_file(sandbox_kind: SandboxKind) -> Option<ServiceLogConte
     })
 }
 
-fn log_file_changes(log_path: &Path) -> impl Iterator<Item = ()> + use<> {
-    let watched_name = log_path.file_name().map(ToOwned::to_owned);
-    let watching_inotify = log_path.parent().and_then(|log_directory| {
-        let inotify = Inotify::init().ok()?;
-        inotify
-            .watches()
-            .add(
-                log_directory,
-                WatchMask::MODIFY
-                    | WatchMask::CLOSE_WRITE
-                    | WatchMask::CREATE
-                    | WatchMask::MOVED_TO
-                    | WatchMask::DELETE,
-            )
-            .ok()?;
-        Some(inotify)
+fn daemon_log_change_stream(sandbox_kind: SandboxKind) -> impl Stream<Item = ()> + Send + 'static {
+    let log_file = readable_log_file(sandbox_kind);
+    let journal_fallback = log_file.is_none().then_some(DAEMON_SERVICE_UNITS);
+    let log_file_changes = stream::iter(log_file)
+        .flat_map(|log_path| watched_path_changes(&[WatchedPath::FileEntry(log_path)]))
+        .filter_map(|path_event| {
+            ready(match path_event {
+                WatchedPathEvent::PathsChanged => Some(()),
+                WatchedPathEvent::WatchFailed(_log_stops_updating) => None,
+            })
+        });
+    let journal_changes = stream::iter(journal_fallback).flat_map(|service_units| {
+        blocking_iterator_stream(
+            DAEMON_LOG_WATCH_THREAD,
+            move || appended_unit_entries(&service_units),
+            |_spawn_failure| (),
+        )
     });
-    watching_inotify.into_iter().flat_map(move |mut inotify| {
-        let watched_name = watched_name.clone();
-        let mut event_buffer = vec![0; INOTIFY_BUFFER_SIZE];
-        std::iter::from_fn(move || {
-            loop {
-                let log_file_changed = inotify
-                    .read_events_blocking(&mut event_buffer)
-                    .ok()?
-                    .any(|directory_event| directory_event.name == watched_name.as_deref());
-                if log_file_changed {
-                    return Some(());
-                }
-            }
-        })
-    })
-}
-
-fn daemon_log_changes(sandbox_kind: SandboxKind) -> Box<dyn Iterator<Item = ()>> {
-    match readable_log_file(sandbox_kind) {
-        Some(log_path) => Box::new(log_file_changes(&log_path)),
-        None => Box::new(appended_unit_entries(&DAEMON_SERVICE_UNITS)),
-    }
+    log_file_changes.chain(journal_changes)
 }
 
 pub fn daemon_log_updates(
     sandbox_kind: SandboxKind,
 ) -> impl Stream<Item = ServiceLogContents> + Send + 'static {
     stream::once(read_daemon_log(sandbox_kind)).chain(
-        blocking_iterator_stream(
-            DAEMON_LOG_WATCH_THREAD,
-            move || daemon_log_changes(sandbox_kind),
-            |_spawn_failure| (),
-        )
-        .ready_chunks(CHANGE_BURST_SIZE)
-        .then(move |_change_burst| read_daemon_log(sandbox_kind)),
+        daemon_log_change_stream(sandbox_kind)
+            .ready_chunks(CHANGE_BURST_SIZE)
+            .then(move |_change_burst| read_daemon_log(sandbox_kind)),
     )
 }
 
@@ -162,25 +137,6 @@ pub async fn read_daemon_log(sandbox_kind: SandboxKind) -> ServiceLogContents {
 mod daemon_log_reader_tests {
     use super::*;
     use crate::host_services::systemd_journal::journal_log_entries::LogSeverityLevel;
-
-    #[test]
-    fn appending_to_the_log_file_is_reported_and_other_files_are_not() {
-        let log_directory = tempfile::tempdir().expect("log directory");
-        let log_path = log_directory.path().join("clamd.log");
-        fs::write(&log_path, b"started\n").expect("log file");
-        let mut log_changes = log_file_changes(&log_path);
-        fs::write(log_directory.path().join("freshclam.log"), b"other\n").expect("other log");
-        let appended_log = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            fs::OpenOptions::new()
-                .append(true)
-                .open(&log_path)
-                .and_then(|mut log_file| std::io::Write::write_all(&mut log_file, b"found\n"))
-                .expect("appended line");
-        });
-        assert_eq!(log_changes.next(), Some(()));
-        appended_log.join().expect("appending thread");
-    }
 
     #[test]
     fn log_file_setting_is_found_and_commented_settings_are_ignored() {

@@ -1,7 +1,4 @@
-use std::{
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::path::{Path, PathBuf};
 
 use bytesize::ByteSize;
 use relm4::gtk::{gio, gio::prelude::*};
@@ -19,7 +16,6 @@ pub const DEVICE_SCAN_SETTING_KEYS: [&str; 3] = [
     DEVICE_SCAN_MAX_GIGABYTES_KEY,
     DEVICE_SCAN_SKIP_BATTERY_KEY,
 ];
-const SETTLE_DELAY: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DeviceAutoScanSettings {
@@ -181,8 +177,7 @@ fn filesystem_size(mount_path: &Path) -> DriveSizeReading {
     }
 }
 
-pub async fn settled_drive_facts(mount_path: PathBuf) -> SettledDriveFacts {
-    tokio::time::sleep(SETTLE_DELAY).await;
+pub async fn mounted_drive_facts(mount_path: PathBuf) -> SettledDriveFacts {
     let power_source = if host_runs_on_battery(Path::new(POWER_SUPPLY_DIRECTORY)) {
         PowerSource::OnBattery
     } else {

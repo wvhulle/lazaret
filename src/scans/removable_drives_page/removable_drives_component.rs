@@ -31,7 +31,7 @@ use crate::{
         drive_mount_checks::{
             DeviceAutoScanSettings, DriveScanDecision, MountedDevice, SettledDriveCheck,
             SettledDriveFacts, classify_settled_drive, device_qualifies_for_scan,
-            mounted_device_of, mounted_drive_decision, settled_drive_facts,
+            mounted_device_of, mounted_drive_decision, mounted_drive_facts,
         },
         removable_drives_presentation::{device_scan_title, shown_drive_name},
         removable_drives_state::{
@@ -243,7 +243,7 @@ impl RemovableDrivesPage {
                     mount_path: mounted_device.mount_path,
                 };
                 sender.oneshot_command(async move {
-                    let settled_facts = settled_drive_facts(scan_target.mount_path.clone()).await;
+                    let settled_facts = mounted_drive_facts(scan_target.mount_path.clone()).await;
                     RemovableDrivesPageCommand::DriveSettled {
                         scan_target,
                         settled_facts,

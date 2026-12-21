@@ -1,4 +1,5 @@
 pub mod clamav_engine_evidence;
+pub mod evidence_source_watch;
 pub mod host_protection_evidence;
 pub mod kernel_on_access_support;
 pub mod on_access_setup_review;

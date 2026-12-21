@@ -66,9 +66,12 @@ use crate::{
             locale_formatting::MomentFormatters, running_instance_forwarding::paths_from_bytes,
         },
         lazaret_database::locked_database_connection::lazaret_database_path,
-        protection_evidence::host_protection_evidence::{
-            ProtectionEvidence, WATCHED_SERVICE_UNITS, gather_protection_evidence,
-            lazaret_schedule_is_enabled,
+        protection_evidence::{
+            evidence_source_watch::evidence_source_changes,
+            host_protection_evidence::{
+                ProtectionEvidence, WATCHED_SERVICE_UNITS, gather_protection_evidence,
+                lazaret_schedule_is_enabled,
+            },
         },
         protection_status_publisher::{
             protection_status_interface::StatusUpdate,
@@ -169,6 +172,7 @@ pub struct PageNavigation {
     area_summaries: Vec<SidebarAreaSummary>,
     status_publisher: StatusPublisher,
     _unit_watch: RunningStream,
+    _evidence_source_watch: RunningStream,
     _scheduled_scan_watch: RunningStream,
 }
 
@@ -214,6 +218,7 @@ pub enum PageNavigationCommand {
         gathered_at: Timestamp,
     },
     WatchedUnitChanged,
+    WatchedFileChanged,
     ScheduledScanActivityChanged(zbus::Result<UnitActivity>),
     HistoryLoadedForExport {
         export_format: HistoryExportFormat,
@@ -902,6 +907,11 @@ impl Component for PageNavigation {
                 watched_unit_changes(system_bus.clone(), &WATCHED_SERVICE_UNITS)
                     .map(|()| PageNavigationCommand::WatchedUnitChanged),
             ),
+            _evidence_source_watch: run_stream(
+                &sender,
+                evidence_source_changes(sandbox_kind)
+                    .map(|()| PageNavigationCommand::WatchedFileChanged),
+            ),
             _scheduled_scan_watch: run_stream(
                 &sender,
                 user_service_activity_changes(user_bus.clone(), SCHEDULED_SCAN_SERVICE_UNIT)
@@ -1161,6 +1171,9 @@ impl Component for PageNavigation {
             }
             PageNavigationCommand::WatchedUnitChanged => {
                 self.advance_evidence_refresh(EvidenceRefreshTrigger::WatchedUnitChanged, &sender);
+            }
+            PageNavigationCommand::WatchedFileChanged => {
+                self.advance_evidence_refresh(EvidenceRefreshTrigger::WatchedFileChanged, &sender);
             }
             PageNavigationCommand::ScheduledScanActivityChanged(Ok(scheduled_scan_activity)) => {
                 self.status_publisher

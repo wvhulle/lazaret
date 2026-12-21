@@ -2,13 +2,13 @@ use std::fs;
 
 use crate::host_services::desktop::flatpak_sandbox::{SandboxKind, readable_host_path};
 
-const CLAMD_CONFIG_PATHS: [&str; 4] = [
+pub const CLAMD_CONFIG_PATHS: [&str; 4] = [
     "/run/lazaret/clamd.conf",
     "/etc/clamav/clamd.conf",
     "/etc/clamd.d/scan.conf",
     "/etc/clamd.conf",
 ];
-const FRESHCLAM_CONFIG_PATHS: [&str; 2] = ["/etc/clamav/freshclam.conf", "/etc/freshclam.conf"];
+pub const FRESHCLAM_CONFIG_PATHS: [&str; 2] = ["/etc/clamav/freshclam.conf", "/etc/freshclam.conf"];
 const ON_ACCESS_KEY_PREFIX: &str = "OnAccess";
 
 #[derive(Clone, Debug, Eq, PartialEq)]

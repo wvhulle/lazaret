@@ -16,6 +16,7 @@ pub enum EvidenceRefresh {
 pub enum EvidenceRefreshTrigger {
     RefreshRequested,
     WatchedUnitChanged,
+    WatchedFileChanged,
     GatheringFinished,
 }
 
@@ -73,7 +74,8 @@ impl EvidenceRefresh {
         match (refresh_trigger, self) {
             (
                 EvidenceRefreshTrigger::RefreshRequested
-                | EvidenceRefreshTrigger::WatchedUnitChanged,
+                | EvidenceRefreshTrigger::WatchedUnitChanged
+                | EvidenceRefreshTrigger::WatchedFileChanged,
                 Self::NothingRunning,
             )
             | (EvidenceRefreshTrigger::GatheringFinished, Self::GatheringThenAgain) => {
@@ -84,7 +86,8 @@ impl EvidenceRefresh {
             }
             (
                 EvidenceRefreshTrigger::RefreshRequested
-                | EvidenceRefreshTrigger::WatchedUnitChanged,
+                | EvidenceRefreshTrigger::WatchedUnitChanged
+                | EvidenceRefreshTrigger::WatchedFileChanged,
                 Self::GatheringOnce | Self::GatheringThenAgain,
             ) => EvidenceRefreshTransition {
                 next_refresh: Self::GatheringThenAgain,
@@ -110,6 +113,30 @@ mod protection_evidence_refresh_tests {
         assert_eq!(
             EvidenceRefresh::NothingRunning
                 .after_trigger(EvidenceRefreshTrigger::WatchedUnitChanged),
+            EvidenceRefreshTransition {
+                next_refresh: EvidenceRefresh::GatheringOnce,
+                gathering_start: GatheringStart::StartGathering,
+            }
+        );
+    }
+
+    #[test]
+    fn file_changes_during_gathering_merge_into_one_more_pass() {
+        let first_change = EvidenceRefresh::GatheringOnce
+            .after_trigger(EvidenceRefreshTrigger::WatchedFileChanged)
+            .next_refresh;
+        let second_change = first_change.after_trigger(EvidenceRefreshTrigger::WatchedFileChanged);
+        assert_eq!(
+            second_change,
+            EvidenceRefreshTransition {
+                next_refresh: EvidenceRefresh::GatheringThenAgain,
+                gathering_start: GatheringStart::KeepWaiting,
+            }
+        );
+        assert_eq!(
+            second_change
+                .next_refresh
+                .after_trigger(EvidenceRefreshTrigger::GatheringFinished),
             EvidenceRefreshTransition {
                 next_refresh: EvidenceRefresh::GatheringOnce,
                 gathering_start: GatheringStart::StartGathering,
