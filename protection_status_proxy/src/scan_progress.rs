@@ -1,76 +1,58 @@
-use crate::tagged_variant_encoding::{
-    DecodedFields, EncodedFields, TaggedVariantEncoding, VariantDecodingError,
-    tagged_variant_wire_format,
-};
+use serde::{Deserialize, Serialize};
+use zbus::Type;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ScanProgress {
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, Type)]
+pub struct FileCount(u64);
+
+impl From<u64> for FileCount {
+    fn from(file_count: u64) -> Self {
+        Self(file_count)
+    }
+}
+
+impl From<FileCount> for u64 {
+    fn from(file_count: FileCount) -> Self {
+        file_count.0
+    }
+}
+
+#[derive(
+    Clone, Copy, Debug, Default, Eq, PartialEq, PartialOrd, Ord, Serialize, Deserialize, Type,
+)]
+pub struct ThreatCount(u64);
+
+impl From<u64> for ThreatCount {
+    fn from(threat_count: u64) -> Self {
+        Self(threat_count)
+    }
+}
+
+impl From<ThreatCount> for u64 {
+    fn from(threat_count: ThreatCount) -> Self {
+        threat_count.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, Type)]
+#[zbus(signature = "s")]
+pub enum ManualScanPhase {
     Idle,
-    ManualPreparing,
-    ManualFindingFiles {
-        found_file_count: u64,
-    },
-    ManualScanning {
-        inspected_file_count: u64,
-        planned_file_count: u64,
-        threat_count: u64,
-    },
-    ScheduledRunning,
-    Unrecognised,
+    Preparing,
+    FindingFiles,
+    Scanning,
 }
 
-impl TaggedVariantEncoding for ScanProgress {
-    const ENUM_NAME: &'static str = "ScanProgress";
-
-    fn variant_name(&self) -> &'static str {
-        match self {
-            Self::Idle => "Idle",
-            Self::ManualPreparing => "ManualPreparing",
-            Self::ManualFindingFiles { .. } => "ManualFindingFiles",
-            Self::ManualScanning { .. } => "ManualScanning",
-            Self::ScheduledRunning => "ScheduledRunning",
-            Self::Unrecognised => "Unrecognised",
-        }
-    }
-
-    fn encoded_fields(&self) -> EncodedFields {
-        match self {
-            Self::Idle | Self::ManualPreparing | Self::ScheduledRunning | Self::Unrecognised => {
-                EncodedFields::default()
-            }
-            Self::ManualFindingFiles { found_file_count } => {
-                EncodedFields::default().with("found_file_count", *found_file_count)
-            }
-            Self::ManualScanning {
-                inspected_file_count,
-                planned_file_count,
-                threat_count,
-            } => EncodedFields::default()
-                .with("inspected_file_count", *inspected_file_count)
-                .with("planned_file_count", *planned_file_count)
-                .with("threat_count", *threat_count),
-        }
-    }
-
-    fn decoded_from(
-        variant_name: &str,
-        mut decoded_fields: DecodedFields,
-    ) -> Result<Self, VariantDecodingError> {
-        match variant_name {
-            "Idle" => Ok(Self::Idle),
-            "ManualPreparing" => Ok(Self::ManualPreparing),
-            "ManualFindingFiles" => Ok(Self::ManualFindingFiles {
-                found_file_count: decoded_fields.take("found_file_count")?,
-            }),
-            "ManualScanning" => Ok(Self::ManualScanning {
-                inspected_file_count: decoded_fields.take("inspected_file_count")?,
-                planned_file_count: decoded_fields.take("planned_file_count")?,
-                threat_count: decoded_fields.take("threat_count")?,
-            }),
-            "ScheduledRunning" => Ok(Self::ScheduledRunning),
-            _unrecognised_name => Ok(Self::Unrecognised),
-        }
-    }
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, Type)]
+pub struct ManualScan {
+    pub phase: ManualScanPhase,
+    pub inspected_files: FileCount,
+    pub planned_files: FileCount,
+    pub threats: ThreatCount,
 }
 
-tagged_variant_wire_format!(ScanProgress);
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, Type)]
+#[zbus(signature = "s")]
+pub enum ScheduledScan {
+    Running,
+    Inactive,
+}

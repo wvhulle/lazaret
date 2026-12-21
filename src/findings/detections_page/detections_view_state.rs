@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use jiff::Timestamp;
+use protection_status_proxy::OpenDetection;
 
 use crate::{
     findings::detections_page::{
@@ -209,31 +209,12 @@ pub fn unresolved_detection_count(displayed_detections: &[DisplayedDetection]) -
         .count()
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum LatestOpenDetection {
-    NoOpenDetection,
-    OpenDetection {
-        signature_name: String,
-        file_path: PathBuf,
-        last_seen: Timestamp,
-    },
-}
-
-impl From<&[DisplayedDetection]> for LatestOpenDetection {
-    fn from(displayed_detections: &[DisplayedDetection]) -> Self {
-        displayed_detections
-            .iter()
-            .filter(|displayed_detection| detection_needs_attention(displayed_detection))
-            .map(|displayed_detection| &displayed_detection.stored_detection)
-            .max_by_key(|stored_detection| stored_detection.last_seen)
-            .map_or(Self::NoOpenDetection, |stored_detection| {
-                Self::OpenDetection {
-                    signature_name: stored_detection.signature_name.clone(),
-                    file_path: stored_detection.file_path.clone(),
-                    last_seen: stored_detection.last_seen,
-                }
-            })
-    }
+pub fn open_detections(displayed_detections: &[DisplayedDetection]) -> Vec<OpenDetection> {
+    displayed_detections
+        .iter()
+        .filter(|displayed_detection| detection_needs_attention(displayed_detection))
+        .map(|displayed_detection| OpenDetection::from(&displayed_detection.stored_detection))
+        .collect()
 }
 
 pub fn detection_for_file<'detections>(
@@ -384,7 +365,7 @@ mod detections_view_state_tests {
     }
 
     #[test]
-    fn the_latest_open_detection_is_the_last_seen_one_still_awaiting_a_decision() {
+    fn open_detections_are_the_ones_still_awaiting_a_decision() {
         let present_file = DetectedFileState::Present {
             access: FileAccess::BlockedOnAccess,
             owner: FileOwner::CurrentUser,
@@ -413,18 +394,18 @@ mod detections_view_state_tests {
             file_state: DetectedFileState::NoLongerThere,
         };
         assert_eq!(
-            LatestOpenDetection::from(
-                [older_detection, newer_detection, vanished_detection].as_slice()
-            ),
-            LatestOpenDetection::OpenDetection {
-                signature_name: "Win.Test-1".to_owned(),
-                file_path: PathBuf::from("/home/user/Downloads/newer.exe"),
-                last_seen: jiff::Timestamp::constant(9, 0),
-            }
+            open_detections(&[older_detection, newer_detection, vanished_detection])
+                .into_iter()
+                .map(|open_detection| PathBuf::from(open_detection.file))
+                .collect::<Vec<_>>(),
+            [
+                PathBuf::from("/home/user/Downloads/older.exe"),
+                PathBuf::from("/home/user/Downloads/newer.exe"),
+            ]
         );
         assert_eq!(
-            LatestOpenDetection::from([listed_detection(4, "gone.exe")].as_slice()),
-            LatestOpenDetection::NoOpenDetection
+            open_detections(&[listed_detection(4, "gone.exe")]),
+            Vec::new()
         );
     }
 

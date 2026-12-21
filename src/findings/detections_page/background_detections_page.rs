@@ -2,6 +2,7 @@ use std::{collections::HashMap, fs, path::PathBuf, rc::Rc};
 
 use futures::{Stream, StreamExt, stream};
 use jiff::Timestamp;
+use protection_status_proxy::OpenDetection;
 use relm4::{
     Component, ComponentController, ComponentParts, ComponentSender, Controller,
     abstractions::Toaster, actions::ActionName, adw, adw::prelude::*, gtk,
@@ -24,9 +25,9 @@ use crate::{
         },
         detection_list_row::{DetectionListRow, DetectionListRowInit, DetectionListRowOutput},
         detections_view_state::{
-            IncidentRequest, IncidentView, JournalBatch, LatestOpenDetection,
-            detections_needing_attention_first, file_state_for_detection, file_states_to_keep,
-            split_journal_batch, unresolved_detection_count,
+            IncidentRequest, IncidentView, JournalBatch, detections_needing_attention_first,
+            file_state_for_detection, file_states_to_keep, open_detections, split_journal_batch,
+            unresolved_detection_count,
         },
         incident_timeline_presentation::{
             DeletionPrompt, DisplayedDetection, IncidentStep, IncidentStepAction,
@@ -132,7 +133,7 @@ pub enum BackgroundDetectionsPageInput {
 #[derive(Debug)]
 pub enum BackgroundDetectionsPageOutput {
     UnresolvedCountChanged(usize),
-    LatestDetectionChanged(LatestOpenDetection),
+    OpenDetectionsChanged(Vec<OpenDetection>),
     QuarantineReloadNeeded,
     AreaSummaryChanged(AreaSummary),
     EvidenceRefreshRequested,
@@ -1045,8 +1046,8 @@ impl Component for BackgroundDetectionsPage {
                         unresolved_detection_count(&self.displayed_detections),
                     ));
                 let _shell_closed =
-                    sender.output(BackgroundDetectionsPageOutput::LatestDetectionChanged(
-                        LatestOpenDetection::from(self.displayed_detections.as_slice()),
+                    sender.output(BackgroundDetectionsPageOutput::OpenDetectionsChanged(
+                        open_detections(&self.displayed_detections),
                     ));
                 self.report_area_summary(&sender);
             }

@@ -64,6 +64,7 @@ uzers = "0.12.2"
 unix_mode = "0.1.4"
 
 [dev-dependencies]
+lazaret-protection-status-proxy = { version = "0.1.0", path = "protection_status_proxy" }
 libc = "0.2"
 tokio = { version = "1.54", features = ["macros", "rt-multi-thread"] }
 zbus = { version = "6.8.0", default-features = false, features = ["tokio", "proxy", "service", "p2p"] }

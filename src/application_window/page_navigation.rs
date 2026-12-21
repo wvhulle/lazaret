@@ -2,7 +2,7 @@ use std::{path::PathBuf, rc::Rc};
 
 use futures::StreamExt;
 use jiff::Timestamp;
-use protection_status_proxy::{LatestDetection, ProtectionState};
+use protection_status_proxy::{ManualScan, OpenDetection, ScheduledScan};
 use relm4::{
     Component, ComponentController, ComponentParts, ComponentSender, Controller,
     abstractions::Toaster, actions::RelmAction, adw, adw::prelude::*, gtk, gtk::glib,
@@ -39,12 +39,9 @@ use crate::{
         },
     },
     findings::{
-        detections_page::{
-            background_detections_page::{
-                BackgroundDetectionsPage, BackgroundDetectionsPageInit,
-                BackgroundDetectionsPageInput, BackgroundDetectionsPageOutput,
-            },
-            detections_view_state::LatestOpenDetection,
+        detections_page::background_detections_page::{
+            BackgroundDetectionsPage, BackgroundDetectionsPageInit, BackgroundDetectionsPageInput,
+            BackgroundDetectionsPageOutput,
         },
         quarantine_page::quarantine_entries_page::{
             QuarantineEntriesPage, QuarantineEntriesPageInit, QuarantineEntriesPageInput,
@@ -76,9 +73,7 @@ use crate::{
         },
         protection_status_publisher::{
             protection_status_interface::StatusUpdate,
-            protection_status_mapping::{
-                published_detection_count, published_scan_progress, signature_freshness,
-            },
+            protection_status_mapping::published_evidence,
             status_publication::{StatusPublisher, StatusUpdateChannel},
         },
         quarantine_vault::quarantine_entry_database::QuarantineVault,
@@ -180,8 +175,6 @@ pub struct PageNavigation {
     gathered_evidence: GatheredEvidence,
     area_summaries: Vec<SidebarAreaSummary>,
     status_publisher: StatusPublisher,
-    manual_scan_progress: ManualScanProgress,
-    scheduled_scan_activity: UnitActivity,
     _unit_watch: RunningStream,
     _scheduled_scan_watch: RunningStream,
 }
@@ -200,7 +193,7 @@ pub enum PageNavigationInput {
     ActivityRecorded,
     SignaturesUpdated,
     UnresolvedDetectionsChanged(usize),
-    LatestDetectionChanged(LatestOpenDetection),
+    OpenDetectionsChanged(Vec<OpenDetection>),
     QuarantineEntriesReloaded,
     AreaSummaryReported(SidebarAreaSummary),
     EvidenceRefreshRequested,
@@ -337,8 +330,8 @@ fn forwarded_detections_output(
         BackgroundDetectionsPageOutput::UnresolvedCountChanged(unresolved_detections) => {
             PageNavigationInput::UnresolvedDetectionsChanged(unresolved_detections)
         }
-        BackgroundDetectionsPageOutput::LatestDetectionChanged(latest_detection) => {
-            PageNavigationInput::LatestDetectionChanged(latest_detection)
+        BackgroundDetectionsPageOutput::OpenDetectionsChanged(open_detections) => {
+            PageNavigationInput::OpenDetectionsChanged(open_detections)
         }
         BackgroundDetectionsPageOutput::QuarantineReloadNeeded => {
             PageNavigationInput::QuarantineEntriesChanged
@@ -620,14 +613,6 @@ impl PageNavigation {
             }
             GatheringStart::KeepWaiting => {}
         }
-    }
-
-    fn publish_scan_progress(&self) {
-        self.status_publisher
-            .publish(StatusUpdate::ScanProgressChanged(published_scan_progress(
-                self.manual_scan_progress,
-                self.scheduled_scan_activity,
-            )));
     }
 
     fn show_plain_toast(&self, toast_text: String) {
@@ -949,8 +934,6 @@ impl Component for PageNavigation {
             gathered_evidence: GatheredEvidence::NotGatheredYet,
             area_summaries: Vec::new(),
             status_publisher,
-            manual_scan_progress: ManualScanProgress::ManualScanIdle,
-            scheduled_scan_activity: UnitActivity::UnitInactive,
             _unit_watch: run_stream(
                 &sender,
                 watched_unit_changes(system_bus.clone(), &WATCHED_SERVICE_UNITS)
@@ -1044,26 +1027,22 @@ impl Component for PageNavigation {
                 self.show_area_summaries([sidebar_summary]);
             }
             PageNavigationInput::UnresolvedDetectionsChanged(unresolved_detections) => {
-                self.status_publisher
-                    .publish(StatusUpdate::UnresolvedDetectionsCounted(
-                        published_detection_count(unresolved_detections),
-                    ));
                 let _window_closed = sender.output(
                     PageNavigationOutput::UnresolvedDetectionsChanged(unresolved_detections),
                 );
             }
-            PageNavigationInput::LatestDetectionChanged(latest_detection) => {
+            PageNavigationInput::OpenDetectionsChanged(open_detections) => {
                 self.status_publisher
-                    .publish(StatusUpdate::LatestDetectionFound(LatestDetection::from(
-                        &latest_detection,
-                    )));
+                    .publish(StatusUpdate::OpenDetectionsListed(open_detections));
             }
             PageNavigationInput::EvidenceRefreshRequested => {
                 self.advance_evidence_refresh(EvidenceRefreshTrigger::RefreshRequested, &sender);
             }
             PageNavigationInput::ManualScanProgressChanged(scan_progress) => {
-                self.manual_scan_progress = scan_progress;
-                self.publish_scan_progress();
+                self.status_publisher
+                    .publish(StatusUpdate::ManualScanChanged(ManualScan::from(
+                        scan_progress,
+                    )));
             }
             PageNavigationInput::ManualScanActivityChanged(scan_activity) => {
                 let _slot_reply = self.apply_scan_slot_event(match scan_activity {
@@ -1226,16 +1205,10 @@ impl Component for PageNavigation {
                 } = &self.gathered_evidence
                 {
                     self.status_publisher
-                        .publish(StatusUpdate::ProtectionStateGathered(
-                            ProtectionState::from(protection_evidence.as_ref()),
-                        ));
-                    self.status_publisher
-                        .publish(StatusUpdate::SignatureFreshnessChecked(
-                            signature_freshness(
-                                &protection_evidence.signature_evidence,
-                                *gathered_at,
-                            ),
-                        ));
+                        .publish(StatusUpdate::EvidenceGathered(published_evidence(
+                            protection_evidence,
+                            *gathered_at,
+                        )));
                     let online_service_access = protection_evidence.online_service_access.clone();
                     self.quarantine_page
                         .emit(QuarantineEntriesPageInput::ServiceAccessChanged(
@@ -1252,8 +1225,10 @@ impl Component for PageNavigation {
                 self.advance_evidence_refresh(EvidenceRefreshTrigger::WatchedUnitChanged, &sender);
             }
             PageNavigationCommand::ScheduledScanActivityChanged(Ok(scheduled_scan_activity)) => {
-                self.scheduled_scan_activity = scheduled_scan_activity;
-                self.publish_scan_progress();
+                self.status_publisher
+                    .publish(StatusUpdate::ScheduledScanChanged(ScheduledScan::from(
+                        scheduled_scan_activity,
+                    )));
             }
             PageNavigationCommand::ScheduledScanActivityChanged(Err(watch_failure)) => {
                 log_failure_to_journal("watching the scheduled scan failed", &watch_failure);

@@ -8,14 +8,11 @@ publish = false
 [lib]
 name = "protection_status_proxy"
 
-[lints.clippy]
-enum_variant_names = "allow"
-
 [features]
 default = ["streams"]
 streams = ["dep:futures-util"]
 
 [dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["std"], optional = true }
-serde = "1"
+serde = { version = "1", features = ["derive"] }
 zbus = { version = "6.8.0", default-features = false, features = ["tokio", "proxy"] }
