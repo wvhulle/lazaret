@@ -10,6 +10,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use rustix::{
+    io::Errno,
+    process::{Pid, Signal, set_parent_process_death_signal},
+};
 use tempfile::TempDir;
 
 use crate::{scene_capture_failure::SceneCaptureFailure, virtual_pointer_input::ScreenSize};
@@ -79,9 +83,10 @@ impl Drop for SessionProcesses {
 }
 
 fn kill_process_group(started_process: &Child) {
-    if let Ok(group_leader) = i32::try_from(started_process.id()) {
-        unsafe {
-            libc::kill(-group_leader, libc::SIGKILL);
+    match rustix::process::kill_process_group(Pid::from_child(started_process), Signal::KILL) {
+        Ok(()) | Err(Errno::SRCH) => {}
+        Err(kill_failure) => {
+            eprintln!("a session process group could not be stopped: {kill_failure}")
         }
     }
 }
@@ -89,11 +94,7 @@ fn kill_process_group(started_process: &Child) {
 fn die_with_parent(tool_command: &mut Command) -> &mut Command {
     unsafe {
         tool_command.pre_exec(|| {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == 0 {
-                Ok(())
-            } else {
-                Err(io::Error::last_os_error())
-            }
+            set_parent_process_death_signal(Some(Signal::KILL)).map_err(io::Error::from)
         })
     }
 }
