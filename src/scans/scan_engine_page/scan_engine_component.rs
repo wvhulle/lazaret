@@ -3,12 +3,12 @@ use std::rc::Rc;
 use futures::StreamExt;
 use relm4::{
     Component, ComponentController, ComponentParts, ComponentSender, Controller,
-    abstractions::Toaster, adw, adw::prelude::*, gtk, prelude::FactoryVecDeque,
+    abstractions::Toaster, adw,
 };
 
 use crate::{
     application_window::protection_evidence_refresh::{
-        EvidenceRefresh, EvidenceUpdate, GatheredEvidence,
+        EvidenceRefreshRequested, EvidenceUpdate, GatheredEvidence,
     },
     host_services::{
         clamav_programs::distribution_install_guides::{
@@ -20,7 +20,7 @@ use crate::{
         clamd_socket_ownership::{ClamdSocketOwnership, inspect_clamd_socket_off_thread},
         daemon_log_reader::daemon_log_updates,
         scan_engine_presentation::{ScanEngineAction, scan_engine_steps},
-        scan_engine_state::{ClamdSocketView, ScanEnginePageOutput},
+        scan_engine_state::ClamdSocketView,
     },
     shared_widgets::{
         engine_settings::engine_settings_sections::{
@@ -28,18 +28,13 @@ use crate::{
             EngineSettingsSectionsInit, EngineSettingsSectionsOutput, SettingsChangeFollowUp,
             engine_settings_notice_toast, settings_change_follow_up,
         },
-        loading_indicators::{
-            BUSY_PAGE_NAME, FirstLoad, IDLE_PAGE_NAME, LOADED_PAGE_NAME, LOADING_PAGE_NAME,
-            busy_page_name, loading_status_page,
+        evidence_page_frame::{
+            EvidencePageFrame, EvidencePageFrameInit, EvidencePageFrameInput,
+            EvidencePageFrameOutput, EvidencePageTexts,
         },
         plain_toast::plain_text_toast,
         service_log::service_log_group::{
             ServiceLogGroup, ServiceLogGroupInit, ServiceLogGroupOutput,
-        },
-        step_timeline::{
-            copied_command::copy_command_to_clipboard,
-            timeline_step_contents::TimelineStepRowOutput,
-            timeline_step_row::{TimelineStepRow, show_timeline_steps},
         },
         system_changes::{
             system_changes_group::{
@@ -56,39 +51,38 @@ pub const SCAN_ENGINE_SETTINGS_LAYOUT: EngineSettingsLayout =
     EngineSettingsLayout::EngineWithDetection;
 
 pub struct ScanEnginePage {
-    pub message_catalog: Rc<MessageCatalog>,
+    message_catalog: Rc<MessageCatalog>,
     moment_formatters: Rc<MomentFormatters>,
     sandbox_kind: SandboxKind,
     toaster: Toaster,
-    status_rows: FactoryVecDeque<TimelineStepRow<ScanEngineAction>>,
     distribution_family: DistributionFamily,
-    evidence_refresh: EvidenceRefresh,
     gathered_evidence: GatheredEvidence,
     clamd_socket_view: ClamdSocketView,
-    engine_settings_sections: Controller<EngineSettingsSections>,
+    evidence_frame: Controller<EvidencePageFrame<ScanEngineAction>>,
+    _engine_settings_sections: Controller<EngineSettingsSections>,
     system_changes_group: Controller<SystemChangesGroup>,
-    daemon_log_group: Controller<ServiceLogGroup>,
+    _daemon_log_group: Controller<ServiceLogGroup>,
 }
 
 #[derive(Debug)]
 pub enum ScanEnginePageInput {
     RefreshRequested,
-    EvidenceRefreshChanged(EvidenceRefresh),
-    EvidenceGathered(GatheredEvidence),
+    EvidenceUpdated(EvidenceUpdate),
     SettingsNoticeReceived(EngineSettingsNotice),
-    StepRequested(TimelineStepRowOutput<ScanEngineAction>),
     LogToastRequested(String),
 }
 
 impl From<EvidenceUpdate> for ScanEnginePageInput {
     fn from(evidence_update: EvidenceUpdate) -> Self {
-        match evidence_update {
-            EvidenceUpdate::RefreshChanged(evidence_refresh) => {
-                Self::EvidenceRefreshChanged(evidence_refresh)
-            }
-            EvidenceUpdate::Gathered(gathered_evidence) => {
-                Self::EvidenceGathered(gathered_evidence)
-            }
+        Self::EvidenceUpdated(evidence_update)
+    }
+}
+
+impl From<EvidencePageFrameOutput<ScanEngineAction>> for ScanEnginePageInput {
+    fn from(frame_output: EvidencePageFrameOutput<ScanEngineAction>) -> Self {
+        match frame_output {
+            EvidencePageFrameOutput::RefreshRequested => Self::RefreshRequested,
+            EvidencePageFrameOutput::ActionChosen(chosen_action) => match chosen_action {},
         }
     }
 }
@@ -119,17 +113,6 @@ impl From<ServiceLogGroupOutput> for ScanEnginePageInput {
 }
 
 impl ScanEnginePage {
-    const fn first_load(&self) -> FirstLoad {
-        match self.gathered_evidence {
-            GatheredEvidence::NotGatheredYet => FirstLoad::StillLoading,
-            GatheredEvidence::Gathered { .. } => FirstLoad::LoadFinished,
-        }
-    }
-
-    fn report_output(sender: &ComponentSender<Self>, page_output: ScanEnginePageOutput) {
-        let _shell_closed = sender.output(page_output);
-    }
-
     fn inspect_socket(sandbox_kind: SandboxKind, sender: &ComponentSender<Self>) {
         sender.oneshot_command(async move {
             ScanEnginePageCommand::SocketInspected(
@@ -138,9 +121,7 @@ impl ScanEnginePage {
         });
     }
 
-    fn show_status_steps(&mut self) {
-        let message_catalog = Rc::clone(&self.message_catalog);
-        let moment_formatters = Rc::clone(&self.moment_formatters);
+    fn show_status_steps(&self) {
         let GatheredEvidence::Gathered {
             protection_evidence,
             ..
@@ -148,17 +129,14 @@ impl ScanEnginePage {
         else {
             return;
         };
-        show_timeline_steps(
-            &message_catalog,
-            &mut self.status_rows,
-            scan_engine_steps(
-                &message_catalog,
-                &moment_formatters,
+        self.evidence_frame
+            .emit(EvidencePageFrameInput::StepsChanged(scan_engine_steps(
+                &self.message_catalog,
+                &self.moment_formatters,
                 protection_evidence,
                 &self.clamd_socket_view,
                 self.distribution_family,
-            ),
-        );
+            )));
     }
 }
 
@@ -172,44 +150,12 @@ pub struct ScanEnginePageInit {
 impl Component for ScanEnginePage {
     type Init = ScanEnginePageInit;
     type Input = ScanEnginePageInput;
-    type Output = ScanEnginePageOutput;
+    type Output = EvidenceRefreshRequested;
     type CommandOutput = ScanEnginePageCommand;
 
     view! {
         adw::ToastOverlay {
-            #[wrap(Some)]
-            set_child = &adw::ToolbarView {
-                add_top_bar = &adw::HeaderBar {
-                    pack_end = &gtk::Stack {
-                        add_named[Some(IDLE_PAGE_NAME)] = &gtk::Button {
-                            set_icon_name: "view-refresh-symbolic",
-                            set_tooltip_text: Some(&translated_messages::scans::check_again_scan_tooltip(&model.message_catalog)),
-                            connect_clicked => ScanEnginePageInput::RefreshRequested,
-                        },
-                        add_named[Some(BUSY_PAGE_NAME)] = &adw::Spinner {
-                            set_halign: gtk::Align::Center,
-                            set_valign: gtk::Align::Center,
-                            set_tooltip_text: Some(&translated_messages::scans::checking_scan_tooltip(&model.message_catalog)),
-                        },
-                        #[watch]
-                        set_visible_child_name: busy_page_name(model.evidence_refresh.is_running()),
-                    },
-                },
-
-                #[wrap(Some)]
-                set_content = &gtk::Stack {
-                    #[local_ref]
-                    add_named[Some(LOADING_PAGE_NAME)] = status_loading_page -> adw::StatusPage {},
-                    add_named[Some(LOADED_PAGE_NAME)] = &adw::PreferencesPage {
-                        add: status_group,
-                        add: model.engine_settings_sections.widget(),
-                        add: model.system_changes_group.widget(),
-                        add: model.daemon_log_group.widget(),
-                    },
-                    #[watch]
-                    set_visible_child_name: model.first_load().shown_page_name(),
-                },
-            },
+            set_child: Some(model.evidence_frame.widget()),
         }
     }
 
@@ -222,63 +168,74 @@ impl Component for ScanEnginePage {
         root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
+        let engine_settings_sections = EngineSettingsSections::builder()
+            .launch(EngineSettingsSectionsInit {
+                message_catalog: Rc::clone(&message_catalog),
+                moment_formatters: Rc::clone(&moment_formatters),
+                settings_layout: SCAN_ENGINE_SETTINGS_LAYOUT,
+                sandbox_kind,
+            })
+            .forward(sender.input_sender(), ScanEnginePageInput::from);
+        let system_changes_group = SystemChangesGroup::builder()
+            .launch(SystemChangesGroupInit {
+                message_catalog: Rc::clone(&message_catalog),
+                moment_formatters: Rc::clone(&moment_formatters),
+                audit_topic: AuditTopic::EngineChanges,
+                group_description:
+                    translated_messages::scans::engine_detection_settings_description(
+                        &message_catalog,
+                    ),
+                empty_title: translated_messages::scans::no_engine_detection_title(
+                    &message_catalog,
+                ),
+            })
+            .detach();
+        let daemon_log_group = ServiceLogGroup::builder()
+            .launch(ServiceLogGroupInit {
+                message_catalog: Rc::clone(&message_catalog),
+                moment_formatters: Rc::clone(&moment_formatters),
+                group_title: translated_messages::scans::clamd_log_title(&message_catalog),
+                missing_log_title: translated_messages::scans::no_clamd_log_title(&message_catalog),
+                export_file_name: "clamd-logs.txt",
+                log_updates: daemon_log_updates(sandbox_kind).boxed(),
+            })
+            .forward(sender.input_sender(), ScanEnginePageInput::from);
+        let evidence_frame = EvidencePageFrame::builder()
+            .launch(EvidencePageFrameInit {
+                message_catalog: Rc::clone(&message_catalog),
+                toast_overlay: root.clone(),
+                page_texts: EvidencePageTexts {
+                    refresh_tooltip: translated_messages::scans::check_again_scan_tooltip(
+                        &message_catalog,
+                    ),
+                    checking_tooltip: translated_messages::scans::checking_scan_tooltip(
+                        &message_catalog,
+                    ),
+                    loading_title: translated_messages::scans::checking_scan_engine(
+                        &message_catalog,
+                    ),
+                    status_title: translated_messages::scans::status_scan_title(&message_catalog),
+                },
+                content_groups: vec![
+                    engine_settings_sections.widget().clone(),
+                    system_changes_group.widget().clone(),
+                    daemon_log_group.widget().clone(),
+                ],
+            })
+            .forward(sender.input_sender(), ScanEnginePageInput::from);
         let model = Self {
-            message_catalog: Rc::clone(&message_catalog),
-            moment_formatters: Rc::clone(&moment_formatters),
+            message_catalog,
+            moment_formatters,
             sandbox_kind,
             toaster: Toaster::new(&root),
-            status_rows: FactoryVecDeque::builder()
-                .launch(
-                    adw::PreferencesGroup::builder()
-                        .title(translated_messages::scans::status_scan_title(
-                            &message_catalog,
-                        ))
-                        .build(),
-                )
-                .forward(sender.input_sender(), ScanEnginePageInput::StepRequested),
             distribution_family: detect_distribution_family(sandbox_kind),
-            evidence_refresh: EvidenceRefresh::NothingRunning,
             gathered_evidence: GatheredEvidence::NotGatheredYet,
             clamd_socket_view: ClamdSocketView::SocketInspecting,
-            engine_settings_sections: EngineSettingsSections::builder()
-                .launch(EngineSettingsSectionsInit {
-                    message_catalog: Rc::clone(&message_catalog),
-                    moment_formatters: Rc::clone(&moment_formatters),
-                    settings_layout: SCAN_ENGINE_SETTINGS_LAYOUT,
-                    sandbox_kind,
-                })
-                .forward(sender.input_sender(), ScanEnginePageInput::from),
-            system_changes_group: SystemChangesGroup::builder()
-                .launch(SystemChangesGroupInit {
-                    message_catalog: Rc::clone(&message_catalog),
-                    moment_formatters: Rc::clone(&moment_formatters),
-                    audit_topic: AuditTopic::EngineChanges,
-                    group_description:
-                        translated_messages::scans::engine_detection_settings_description(
-                            &message_catalog,
-                        ),
-                    empty_title: translated_messages::scans::no_engine_detection_title(
-                        &message_catalog,
-                    ),
-                })
-                .detach(),
-            daemon_log_group: ServiceLogGroup::builder()
-                .launch(ServiceLogGroupInit {
-                    message_catalog: Rc::clone(&message_catalog),
-                    moment_formatters,
-                    group_title: translated_messages::scans::clamd_log_title(&message_catalog),
-                    missing_log_title: translated_messages::scans::no_clamd_log_title(
-                        &message_catalog,
-                    ),
-                    export_file_name: "clamd-logs.txt",
-                    log_updates: daemon_log_updates(sandbox_kind).boxed(),
-                })
-                .forward(sender.input_sender(), ScanEnginePageInput::from),
+            evidence_frame,
+            _engine_settings_sections: engine_settings_sections,
+            system_changes_group,
+            _daemon_log_group: daemon_log_group,
         };
-        let status_group = &model.status_rows.widget().clone();
-        let status_loading_page = &loading_status_page(
-            &translated_messages::scans::checking_scan_engine(&message_catalog),
-        );
         let widgets = view_output!();
         Self::inspect_socket(sandbox_kind, &sender);
         ComponentParts { model, widgets }
@@ -288,23 +245,26 @@ impl Component for ScanEnginePage {
         &mut self,
         page_input: ScanEnginePageInput,
         sender: ComponentSender<Self>,
-        root: &Self::Root,
+        _root: &Self::Root,
     ) {
         let message_catalog = Rc::clone(&self.message_catalog);
         let sandbox_kind = self.sandbox_kind;
         match page_input {
             ScanEnginePageInput::RefreshRequested => {
-                Self::report_output(&sender, ScanEnginePageOutput::EvidenceRefreshRequested);
+                let _shell_closed = sender.output(EvidenceRefreshRequested);
             }
-            ScanEnginePageInput::EvidenceRefreshChanged(evidence_refresh) => {
-                self.evidence_refresh = evidence_refresh;
-            }
-            ScanEnginePageInput::EvidenceGathered(gathered_evidence) => {
-                self.gathered_evidence = gathered_evidence;
-                self.show_status_steps();
-                self.system_changes_group
-                    .emit(SystemChangesGroupInput::ReloadRequested);
-                Self::inspect_socket(sandbox_kind, &sender);
+            ScanEnginePageInput::EvidenceUpdated(evidence_update) => {
+                self.evidence_frame
+                    .emit(EvidencePageFrameInput::EvidenceUpdated(
+                        evidence_update.clone(),
+                    ));
+                if let EvidenceUpdate::Gathered(gathered_evidence) = evidence_update {
+                    self.gathered_evidence = gathered_evidence;
+                    self.show_status_steps();
+                    self.system_changes_group
+                        .emit(SystemChangesGroupInput::ReloadRequested);
+                    Self::inspect_socket(sandbox_kind, &sender);
+                }
             }
             ScanEnginePageInput::SettingsNoticeReceived(settings_notice) => {
                 self.toaster.add_toast(engine_settings_notice_toast(
@@ -315,21 +275,10 @@ impl Component for ScanEnginePage {
                     SettingsChangeFollowUp::ReloadChangesAndEvidence => {
                         self.system_changes_group
                             .emit(SystemChangesGroupInput::ReloadRequested);
-                        Self::report_output(
-                            &sender,
-                            ScanEnginePageOutput::EvidenceRefreshRequested,
-                        );
+                        let _shell_closed = sender.output(EvidenceRefreshRequested);
                     }
                     SettingsChangeFollowUp::NothingToReload => {}
                 }
-            }
-            ScanEnginePageInput::StepRequested(TimelineStepRowOutput::ActionChosen(
-                chosen_action,
-            )) => match chosen_action {},
-            ScanEnginePageInput::StepRequested(TimelineStepRowOutput::CopyRequested(
-                copied_command,
-            )) => {
-                copy_command_to_clipboard(root, &self.toaster, &message_catalog, &copied_command);
             }
             ScanEnginePageInput::LogToastRequested(toast_text) => {
                 self.toaster.add_toast(plain_text_toast(&toast_text));

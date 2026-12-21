@@ -2,12 +2,12 @@ use std::rc::Rc;
 
 use relm4::{
     Component, ComponentController, ComponentParts, ComponentSender, Controller,
-    abstractions::Toaster, adw, adw::prelude::*, gtk, prelude::FactoryVecDeque,
+    abstractions::Toaster, adw,
 };
 
 use crate::{
     application_window::protection_evidence_refresh::{
-        EvidenceRefresh, EvidenceUpdate, GatheredEvidence,
+        EvidenceRefreshRequested, EvidenceUpdate, GatheredEvidence,
     },
     findings::trusted_detections_page::{
         trusted_detections_presentation::{
@@ -19,16 +19,11 @@ use crate::{
     },
     host_services::desktop::{flatpak_sandbox::SandboxKind, locale_formatting::MomentFormatters},
     shared_widgets::{
-        loading_indicators::{
-            BUSY_PAGE_NAME, FirstLoad, IDLE_PAGE_NAME, LOADED_PAGE_NAME, LOADING_PAGE_NAME,
-            busy_page_name, loading_status_page,
+        evidence_page_frame::{
+            EvidencePageFrame, EvidencePageFrameInit, EvidencePageFrameInput,
+            EvidencePageFrameOutput, EvidencePageTexts,
         },
         plain_toast::plain_text_toast,
-        step_timeline::{
-            copied_command::copy_command_to_clipboard,
-            timeline_step_contents::TimelineStepRowOutput,
-            timeline_step_row::{TimelineStepRow, show_timeline_steps},
-        },
         system_changes::{
             system_changes_group::{
                 SystemChangesGroup, SystemChangesGroupInit, SystemChangesGroupInput,
@@ -41,82 +36,63 @@ use crate::{
 };
 
 pub struct TrustedDetectionsPage {
-    pub message_catalog: Rc<MessageCatalog>,
+    message_catalog: Rc<MessageCatalog>,
     toaster: Toaster,
-    status_rows: FactoryVecDeque<TimelineStepRow<TrustedDetectionsStepAction>>,
-    evidence_refresh: EvidenceRefresh,
-    gathered_evidence: GatheredEvidence,
-    trusted_detections_section: Controller<TrustedDetectionsSection>,
+    evidence_frame: Controller<EvidencePageFrame<TrustedDetectionsStepAction>>,
+    _trusted_detections_section: Controller<TrustedDetectionsSection>,
     trust_changes_group: Controller<SystemChangesGroup>,
 }
 
 #[derive(Debug)]
 pub enum TrustedDetectionsPageInput {
     RefreshRequested,
-    EvidenceRefreshChanged(EvidenceRefresh),
-    EvidenceGathered(GatheredEvidence),
-    StepRequested(TimelineStepRowOutput<TrustedDetectionsStepAction>),
+    EvidenceUpdated(EvidenceUpdate),
     ToastRequested(String),
     TrustListChanged,
 }
 
 impl From<EvidenceUpdate> for TrustedDetectionsPageInput {
     fn from(evidence_update: EvidenceUpdate) -> Self {
-        match evidence_update {
-            EvidenceUpdate::RefreshChanged(evidence_refresh) => {
-                Self::EvidenceRefreshChanged(evidence_refresh)
-            }
-            EvidenceUpdate::Gathered(gathered_evidence) => {
-                Self::EvidenceGathered(gathered_evidence)
-            }
+        Self::EvidenceUpdated(evidence_update)
+    }
+}
+
+impl From<EvidencePageFrameOutput<TrustedDetectionsStepAction>> for TrustedDetectionsPageInput {
+    fn from(frame_output: EvidencePageFrameOutput<TrustedDetectionsStepAction>) -> Self {
+        match frame_output {
+            EvidencePageFrameOutput::RefreshRequested => Self::RefreshRequested,
+            EvidencePageFrameOutput::ActionChosen(chosen_action) => match chosen_action {},
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TrustedDetectionsPageOutput {
-    EvidenceRefreshRequested,
-}
-
-pub fn page_input_for_trusted_output(
-    trusted_output: TrustedDetectionsSectionOutput,
-) -> TrustedDetectionsPageInput {
-    match trusted_output {
-        TrustedDetectionsSectionOutput::ToastRequested(toast_text) => {
-            TrustedDetectionsPageInput::ToastRequested(toast_text)
-        }
-        TrustedDetectionsSectionOutput::TrustListChanged => {
-            TrustedDetectionsPageInput::TrustListChanged
+impl From<TrustedDetectionsSectionOutput> for TrustedDetectionsPageInput {
+    fn from(trusted_output: TrustedDetectionsSectionOutput) -> Self {
+        match trusted_output {
+            TrustedDetectionsSectionOutput::ToastRequested(toast_text) => {
+                Self::ToastRequested(toast_text)
+            }
+            TrustedDetectionsSectionOutput::TrustListChanged => Self::TrustListChanged,
         }
     }
 }
 
 impl TrustedDetectionsPage {
-    const fn first_load(&self) -> FirstLoad {
-        match self.gathered_evidence {
-            GatheredEvidence::NotGatheredYet => FirstLoad::StillLoading,
-            GatheredEvidence::Gathered { .. } => FirstLoad::LoadFinished,
-        }
-    }
-
-    fn report_output(sender: &ComponentSender<Self>, page_output: TrustedDetectionsPageOutput) {
-        let _shell_closed = sender.output(page_output);
-    }
-
-    fn show_status_steps(&mut self) {
-        let message_catalog = Rc::clone(&self.message_catalog);
+    fn show_status_steps(&self, gathered_evidence: &GatheredEvidence) {
         let GatheredEvidence::Gathered {
             protection_evidence,
             ..
-        } = &self.gathered_evidence
+        } = gathered_evidence
         else {
             return;
         };
-        show_timeline_steps(
-            &message_catalog,
-            &mut self.status_rows,
-            trusted_detections_status_steps(&message_catalog, &protection_evidence.trust_list),
-        );
+        self.evidence_frame
+            .emit(EvidencePageFrameInput::StepsChanged(
+                trusted_detections_status_steps(
+                    &self.message_catalog,
+                    &protection_evidence.trust_list,
+                ),
+            ));
     }
 }
 
@@ -130,43 +106,12 @@ pub struct TrustedDetectionsPageInit {
 impl Component for TrustedDetectionsPage {
     type Init = TrustedDetectionsPageInit;
     type Input = TrustedDetectionsPageInput;
-    type Output = TrustedDetectionsPageOutput;
+    type Output = EvidenceRefreshRequested;
     type CommandOutput = ();
 
     view! {
         adw::ToastOverlay {
-            #[wrap(Some)]
-            set_child = &adw::ToolbarView {
-                add_top_bar = &adw::HeaderBar {
-                    pack_end = &gtk::Stack {
-                        add_named[Some(IDLE_PAGE_NAME)] = &gtk::Button {
-                            set_icon_name: "view-refresh-symbolic",
-                            set_tooltip_text: Some(&translated_messages::findings::check_again_trusted_tooltip(&model.message_catalog)),
-                            connect_clicked => TrustedDetectionsPageInput::RefreshRequested,
-                        },
-                        add_named[Some(BUSY_PAGE_NAME)] = &adw::Spinner {
-                            set_halign: gtk::Align::Center,
-                            set_valign: gtk::Align::Center,
-                            set_tooltip_text: Some(&translated_messages::findings::checking_trusted_tooltip(&model.message_catalog)),
-                        },
-                        #[watch]
-                        set_visible_child_name: busy_page_name(model.evidence_refresh.is_running()),
-                    },
-                },
-
-                #[wrap(Some)]
-                set_content = &gtk::Stack {
-                    #[local_ref]
-                    add_named[Some(LOADING_PAGE_NAME)] = status_loading_page -> adw::StatusPage {},
-                    add_named[Some(LOADED_PAGE_NAME)] = &adw::PreferencesPage {
-                        add: status_group,
-                        add: model.trusted_detections_section.widget(),
-                        add: model.trust_changes_group.widget(),
-                    },
-                    #[watch]
-                    set_visible_child_name: model.first_load().shown_page_name(),
-                },
-            },
+            set_child: Some(model.evidence_frame.widget()),
         }
     }
 
@@ -179,49 +124,56 @@ impl Component for TrustedDetectionsPage {
         root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
-        let model = Self {
-            message_catalog: Rc::clone(&message_catalog),
-            toaster: Toaster::new(&root),
-            status_rows: FactoryVecDeque::builder()
-                .launch(
-                    adw::PreferencesGroup::builder()
-                        .title(translated_messages::findings::status_title(
-                            &message_catalog,
-                        ))
-                        .build(),
-                )
-                .forward(
-                    sender.input_sender(),
-                    TrustedDetectionsPageInput::StepRequested,
-                ),
-            evidence_refresh: EvidenceRefresh::NothingRunning,
-            gathered_evidence: GatheredEvidence::NotGatheredYet,
-            trusted_detections_section: TrustedDetectionsSection::builder()
-                .launch(TrustedDetectionsSectionInit {
-                    message_catalog: Rc::clone(&message_catalog),
-                    sandbox_kind,
-                    moment_formatters: Rc::clone(&moment_formatters),
-                })
-                .forward(sender.input_sender(), page_input_for_trusted_output),
-            trust_changes_group: SystemChangesGroup::builder()
-                .launch(SystemChangesGroupInit {
-                    message_catalog: Rc::clone(&message_catalog),
-                    moment_formatters,
-                    audit_topic: AuditTopic::TrustChanges,
-                    group_description:
-                        translated_messages::findings::files_trusted_detections_description(
-                            &message_catalog,
-                        ),
-                    empty_title: translated_messages::findings::no_trusted_detections_title(
+        let trusted_detections_section = TrustedDetectionsSection::builder()
+            .launch(TrustedDetectionsSectionInit {
+                message_catalog: Rc::clone(&message_catalog),
+                sandbox_kind,
+                moment_formatters: Rc::clone(&moment_formatters),
+            })
+            .forward(sender.input_sender(), TrustedDetectionsPageInput::from);
+        let trust_changes_group = SystemChangesGroup::builder()
+            .launch(SystemChangesGroupInit {
+                message_catalog: Rc::clone(&message_catalog),
+                moment_formatters,
+                audit_topic: AuditTopic::TrustChanges,
+                group_description:
+                    translated_messages::findings::files_trusted_detections_description(
                         &message_catalog,
                     ),
-                })
-                .detach(),
+                empty_title: translated_messages::findings::no_trusted_detections_title(
+                    &message_catalog,
+                ),
+            })
+            .detach();
+        let evidence_frame = EvidencePageFrame::builder()
+            .launch(EvidencePageFrameInit {
+                message_catalog: Rc::clone(&message_catalog),
+                toast_overlay: root.clone(),
+                page_texts: EvidencePageTexts {
+                    refresh_tooltip: translated_messages::findings::check_again_trusted_tooltip(
+                        &message_catalog,
+                    ),
+                    checking_tooltip: translated_messages::findings::checking_trusted_tooltip(
+                        &message_catalog,
+                    ),
+                    loading_title: translated_messages::findings::checking_trusted_detections(
+                        &message_catalog,
+                    ),
+                    status_title: translated_messages::findings::status_title(&message_catalog),
+                },
+                content_groups: vec![
+                    trusted_detections_section.widget().clone(),
+                    trust_changes_group.widget().clone(),
+                ],
+            })
+            .forward(sender.input_sender(), TrustedDetectionsPageInput::from);
+        let model = Self {
+            message_catalog,
+            toaster: Toaster::new(&root),
+            evidence_frame,
+            _trusted_detections_section: trusted_detections_section,
+            trust_changes_group,
         };
-        let status_group = &model.status_rows.widget().clone();
-        let status_loading_page = &loading_status_page(
-            &translated_messages::findings::checking_trusted_detections(&message_catalog),
-        );
         let widgets = view_output!();
         ComponentParts { model, widgets }
     }
@@ -230,32 +182,22 @@ impl Component for TrustedDetectionsPage {
         &mut self,
         page_input: TrustedDetectionsPageInput,
         sender: ComponentSender<Self>,
-        root: &Self::Root,
+        _root: &Self::Root,
     ) {
-        let message_catalog = Rc::clone(&self.message_catalog);
         match page_input {
             TrustedDetectionsPageInput::RefreshRequested => {
-                Self::report_output(
-                    &sender,
-                    TrustedDetectionsPageOutput::EvidenceRefreshRequested,
-                );
+                let _shell_closed = sender.output(EvidenceRefreshRequested);
             }
-            TrustedDetectionsPageInput::EvidenceRefreshChanged(evidence_refresh) => {
-                self.evidence_refresh = evidence_refresh;
-            }
-            TrustedDetectionsPageInput::EvidenceGathered(gathered_evidence) => {
-                self.gathered_evidence = gathered_evidence;
-                self.show_status_steps();
-                self.trust_changes_group
-                    .emit(SystemChangesGroupInput::ReloadRequested);
-            }
-            TrustedDetectionsPageInput::StepRequested(TimelineStepRowOutput::ActionChosen(
-                chosen_action,
-            )) => match chosen_action {},
-            TrustedDetectionsPageInput::StepRequested(TimelineStepRowOutput::CopyRequested(
-                copied_command,
-            )) => {
-                copy_command_to_clipboard(root, &self.toaster, &message_catalog, &copied_command);
+            TrustedDetectionsPageInput::EvidenceUpdated(evidence_update) => {
+                self.evidence_frame
+                    .emit(EvidencePageFrameInput::EvidenceUpdated(
+                        evidence_update.clone(),
+                    ));
+                if let EvidenceUpdate::Gathered(gathered_evidence) = evidence_update {
+                    self.show_status_steps(&gathered_evidence);
+                    self.trust_changes_group
+                        .emit(SystemChangesGroupInput::ReloadRequested);
+                }
             }
             TrustedDetectionsPageInput::ToastRequested(toast_text) => {
                 self.toaster.add_toast(plain_text_toast(&toast_text));
@@ -263,10 +205,7 @@ impl Component for TrustedDetectionsPage {
             TrustedDetectionsPageInput::TrustListChanged => {
                 self.trust_changes_group
                     .emit(SystemChangesGroupInput::ReloadRequested);
-                Self::report_output(
-                    &sender,
-                    TrustedDetectionsPageOutput::EvidenceRefreshRequested,
-                );
+                let _shell_closed = sender.output(EvidenceRefreshRequested);
             }
         }
     }
@@ -279,13 +218,13 @@ mod trusted_detections_component_tests {
     #[test]
     fn trusted_detections_requests_become_page_inputs() {
         assert!(matches!(
-            page_input_for_trusted_output(TrustedDetectionsSectionOutput::ToastRequested(
+            TrustedDetectionsPageInput::from(TrustedDetectionsSectionOutput::ToastRequested(
                 "Removed".to_owned()
             )),
             TrustedDetectionsPageInput::ToastRequested(_)
         ));
         assert!(matches!(
-            page_input_for_trusted_output(TrustedDetectionsSectionOutput::TrustListChanged),
+            TrustedDetectionsPageInput::from(TrustedDetectionsSectionOutput::TrustListChanged),
             TrustedDetectionsPageInput::TrustListChanged
         ));
     }

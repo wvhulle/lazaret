@@ -52,7 +52,7 @@ use crate::{
             sent_samples_state::SentSamplesPageOutput,
         },
         trusted_detections_page::trusted_detections_component::{
-            TrustedDetectionsPage, TrustedDetectionsPageInit, TrustedDetectionsPageOutput,
+            TrustedDetectionsPage, TrustedDetectionsPageInit,
         },
     },
     host_services::{
@@ -86,20 +86,14 @@ use crate::{
             scan_page_component::{ScanPage, ScanPageInit, ScanPageInput, ScanPageOutput},
             scan_profiles_dialog::scan_profile_store::ScanProfileStore,
         },
-        on_access_page::{
-            on_access_component::{OnAccessPage, OnAccessPageInit},
-            on_access_state::OnAccessPageOutput,
-        },
+        on_access_page::on_access_component::{OnAccessPage, OnAccessPageInit},
         removable_drives_page::{
             removable_drives_component::{
                 RemovableDrivesPage, RemovableDrivesPageInit, RemovableDrivesPageInput,
             },
             removable_drives_state::RemovableDrivesPageOutput,
         },
-        scan_engine_page::{
-            scan_engine_component::{ScanEnginePage, ScanEnginePageInit},
-            scan_engine_state::ScanEnginePageOutput,
-        },
+        scan_engine_page::scan_engine_component::{ScanEnginePage, ScanEnginePageInit},
         scheduled_scans_page::{
             scan_schedule_units::SERVICE_FILE_NAME as SCHEDULED_SCAN_SERVICE_UNIT,
             scheduled_scans_component::{
@@ -373,39 +367,11 @@ fn forwarded_sent_samples_output(
     }
 }
 
-const fn forwarded_trusted_detections_output(
-    trusted_detections_output: TrustedDetectionsPageOutput,
-) -> PageNavigationInput {
-    match trusted_detections_output {
-        TrustedDetectionsPageOutput::EvidenceRefreshRequested => {
-            PageNavigationInput::EvidenceRefreshRequested
-        }
-    }
-}
-
 const fn forwarded_signature_sources_output(
     signature_sources_output: SignatureSourcesPageOutput,
 ) -> PageNavigationInput {
     match signature_sources_output {
         SignatureSourcesPageOutput::EvidenceRefreshRequested => {
-            PageNavigationInput::EvidenceRefreshRequested
-        }
-    }
-}
-
-const fn forwarded_scan_engine_output(
-    scan_engine_output: ScanEnginePageOutput,
-) -> PageNavigationInput {
-    match scan_engine_output {
-        ScanEnginePageOutput::EvidenceRefreshRequested => {
-            PageNavigationInput::EvidenceRefreshRequested
-        }
-    }
-}
-
-const fn forwarded_on_access_output(on_access_output: OnAccessPageOutput) -> PageNavigationInput {
-    match on_access_output {
-        OnAccessPageOutput::EvidenceRefreshRequested => {
             PageNavigationInput::EvidenceRefreshRequested
         }
     }
@@ -826,14 +792,14 @@ impl Component for PageNavigation {
                 sandbox_kind,
                 moment_formatters: Rc::clone(&moment_formatters),
             })
-            .forward(sender.input_sender(), forwarded_scan_engine_output);
+            .forward(sender.input_sender(), PageNavigationInput::from);
         let on_access_page = OnAccessPage::builder()
             .launch(OnAccessPageInit {
                 message_catalog: Rc::clone(&message_catalog),
                 sandbox_kind,
                 moment_formatters: Rc::clone(&moment_formatters),
             })
-            .forward(sender.input_sender(), forwarded_on_access_output);
+            .forward(sender.input_sender(), PageNavigationInput::from);
         let scheduled_scans_page = ScheduledScansPage::builder()
             .launch(ScheduledScansPageInit {
                 message_catalog: Rc::clone(&message_catalog),
@@ -868,7 +834,7 @@ impl Component for PageNavigation {
                 sandbox_kind,
                 moment_formatters: Rc::clone(&moment_formatters),
             })
-            .forward(sender.input_sender(), forwarded_trusted_detections_output);
+            .forward(sender.input_sender(), PageNavigationInput::from);
         let signature_sources_page = SignatureSourcesPage::builder()
             .launch(SignatureSourcesPageInit {
                 sandbox_kind,
