@@ -1,24 +1,19 @@
-use std::{path::Path, time::Duration};
+use std::time::Duration;
 
 use gtk_scene_capture::accessible_widget_lookup::{WidgetRole, WidgetTarget};
 use serde_json::Value;
 
-use super::{JourneyPaths, LONG_WAIT, SHORT_WAIT};
+use super::{JourneyPaths, LONG_WAIT};
 use crate::vm_journeys::{
     harness::{
         fixture_corpus::FixtureSample,
-        journey_progress::announce_step,
         lazaret_application::{ApplicationPage, scan_with_lazaret, show_page},
         quarantine_page::{open_quarantine_entry, show_quarantine_entry},
         session_widgets::{SessionWidgets, button, in_alert, label_containing},
         sway_windows::{KeyInput, send_keys, take_screenshot},
-        system_commands::{settle, wait_until},
         ui_messages::{MessageCatalog, findings, widgets},
     },
-    remote_nodes::{
-        fake_internet::{request_count_stays, wait_for_first_request},
-        fake_internet_protocol::FakeRoute,
-    },
+    remote_nodes::{fake_internet::requests_to, fake_internet_protocol::FakeRoute},
 };
 
 const IGNORE_DETECTION_MENU_POSITION: usize = 1;
@@ -30,21 +25,21 @@ fn choose_menu_item_by_keyboard(
     item_position: usize,
     opened_dialog: &WidgetTarget,
 ) {
-    for extra_down_presses in 0..2 {
+    let reached_item = (0..2).any(|extra_down_presses| {
         if extra_down_presses > 0 {
             send_keys(&[KeyInput::Escape]);
             session_widgets.press(&button(widgets::more_actions_tooltip(
                 &MessageCatalog::source_language(),
             )));
         }
-        settle(Duration::from_secs(1));
         send_keys(&vec![KeyInput::Down; item_position + extra_down_presses]);
         send_keys(&[KeyInput::Enter]);
-        if session_widgets.is_shown_within(opened_dialog, MENU_ITEM_WAIT) {
-            return;
-        }
-    }
-    panic!("the keyboard never reached menu item {item_position}");
+        session_widgets.is_shown_within(opened_dialog, MENU_ITEM_WAIT)
+    });
+    assert!(
+        reached_item,
+        "the keyboard never reached menu item {item_position}"
+    );
 }
 
 fn upload_quarantined_entry_to_malwarebazaar(session_widgets: &SessionWidgets) {
@@ -65,11 +60,19 @@ fn upload_quarantined_entry_to_malwarebazaar(session_widgets: &SessionWidgets) {
     ));
 }
 
-fn quarantine_scan_results(session_widgets: &SessionWidgets, threat_count: u32) {
+pub fn scan_and_quarantine_documents(
+    session_widgets: &SessionWidgets,
+    journey_paths: &JourneyPaths,
+) {
+    FixtureSample::HolidayArchive.place_at(journey_paths.document("holiday photos.zip"));
+    FixtureSample::PayrollDocument.place_at(journey_paths.document("payroll-macro.docm"));
+    FixtureSample::ToolbarInstaller.place_at(journey_paths.document("toolbar-setup.exe"));
+    FixtureSample::EicarInvoice.place_at(journey_paths.non_utf8_document());
+    scan_with_lazaret(&[&journey_paths.documents]);
     session_widgets.press_within(
         &button(widgets::quarantine_all(
             &MessageCatalog::source_language(),
-            threat_count,
+            4,
         )),
         LONG_WAIT,
     );
@@ -79,57 +82,31 @@ fn quarantine_scan_results(session_widgets: &SessionWidgets, threat_count: u32) 
     ));
 }
 
-pub fn manual_scan_quarantines_documents(
-    session_widgets: &SessionWidgets,
-    journey_paths: &JourneyPaths,
-) {
-    announce_step(
-        "a manual scan of Documents finds the archive, the odd name, the false positive and the \
-         toolbar",
-    );
-    let archive_file = journey_paths.document("holiday photos.zip");
-    let false_positive_file = journey_paths.document("payroll-macro.docm");
-    let unwanted_program_file = journey_paths.document("toolbar-setup.exe");
-    let non_utf8_file = journey_paths.non_utf8_document();
-    FixtureSample::HolidayArchive.place_at(&archive_file);
-    FixtureSample::PayrollDocument.place_at(&false_positive_file);
-    FixtureSample::ToolbarInstaller.place_at(&unwanted_program_file);
-    FixtureSample::EicarInvoice.place_at(&non_utf8_file);
-    scan_with_lazaret(&[&journey_paths.documents]);
-    quarantine_scan_results(session_widgets, 4);
-    for moved_file in [&archive_file, &false_positive_file, &unwanted_program_file] {
-        wait_until(
-            &format!("{moved_file} moving to quarantine"),
-            SHORT_WAIT,
-            || !Path::new(moved_file).exists(),
-        );
-    }
-    wait_until(
-        "the file with a non-UTF-8 name moving to quarantine",
-        SHORT_WAIT,
-        || !non_utf8_file.exists(),
-    );
-    for (search_text, detected_sample) in [
+pub fn check_documents_quarantined(session_widgets: &SessionWidgets) {
+    [
         ("holiday photos", FixtureSample::HolidayArchive),
         ("payroll", FixtureSample::PayrollDocument),
         ("toolbar", FixtureSample::ToolbarInstaller),
         ("copy.exe", FixtureSample::EicarInvoice),
-    ] {
+    ]
+    .into_iter()
+    .for_each(|(search_text, detected_sample)| {
         show_quarantine_entry(session_widgets, search_text, detected_sample);
-    }
+    });
     take_screenshot("documents_quarantined");
 }
 
-pub fn invoice_upload_is_named_by_hash_and_never_repeated(
-    session_widgets: &SessionWidgets,
-    invoice_sha256: &str,
-) {
-    announce_step(
-        "uploading the invoice to MalwareBazaar names it by its hash and is never repeated",
-    );
+pub fn upload_invoice_to_bazaar(session_widgets: &SessionWidgets) {
     open_quarantine_entry(session_widgets, "invoice", FixtureSample::EicarInvoice);
     upload_quarantined_entry_to_malwarebazaar(session_widgets);
-    let upload_request = wait_for_first_request(FakeRoute::BazaarUpload);
+}
+
+pub fn check_invoice_upload_and_upload_again(session_widgets: &SessionWidgets) {
+    let invoice_sha256 = FixtureSample::EicarInvoice.content_sha256();
+    let upload_requests = requests_to(FakeRoute::BazaarUpload);
+    let [upload_request] = upload_requests.as_slice() else {
+        panic!("expected one upload, got {upload_requests:?}");
+    };
     let Some(uploaded_file) = upload_request.uploaded_file("file") else {
         panic!("the upload had no file: {upload_request:?}");
     };
@@ -160,16 +137,13 @@ pub fn invoice_upload_is_named_by_hash_and_never_repeated(
         )),
         UPLOAD_ACCEPTED_WAIT,
     );
-    open_quarantine_entry(session_widgets, "invoice", FixtureSample::EicarInvoice);
-    upload_quarantined_entry_to_malwarebazaar(session_widgets);
-    request_count_stays(FakeRoute::BazaarUpload, 1);
+    upload_invoice_to_bazaar(session_widgets);
 }
 
-pub fn scan_result_menu_offers_working_actions(
+pub fn ignore_detection_through_result_menu(
     session_widgets: &SessionWidgets,
     journey_paths: &JourneyPaths,
 ) {
-    announce_step("a scan result's menu offers working actions");
     let menu_sample = journey_paths.document("menu/payroll-macro.docm");
     FixtureSample::PayrollDocument.place_at(&menu_sample);
     scan_with_lazaret(&[&menu_sample]);

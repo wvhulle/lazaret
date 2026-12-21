@@ -5,13 +5,12 @@ edition = "2024"
 publish = false
 
 [package.metadata.cargo-machete]
-ignored = ["lazaret-clamav-admin-proxy", "libsqlite3-sys"]
+ignored = ["libsqlite3-sys"]
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 fluent-bundle = "0.16"
 hex = "0.4"
-lazaret-clamav-admin-proxy = { version = "0.1.0", path = "../clamav_admin_proxy" }
 quick-xml = { version = "0.41", features = ["serialize"] }
 md5 = { package = "md-5", version = "0.10" }
 diesel = { version = "2.4", default-features = false, features = ["sqlite"] }

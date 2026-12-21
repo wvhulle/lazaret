@@ -6,6 +6,6 @@
   testScript = builtins.readFile ../run_journey.py + ''
     start_all()
     wait_for_desktop_session()
-    run_journey("administrator-journey")
-  '';
+  ''
+  + builtins.readFile ./administrator_journey.py;
 }

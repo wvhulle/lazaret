@@ -1,28 +1,25 @@
-use std::{fs, path::Path, time::Duration};
+use std::{fs, path::Path};
 
-use super::{ABUSE_CH_KEY, JourneyPaths, LONG_WAIT, SHORT_WAIT, contains_bytes};
+use gtk_scene_capture::accessible_widget_lookup::WidgetTarget;
+
+use super::{ABUSE_CH_KEY, JourneyPaths, contains_bytes};
 use crate::vm_journeys::{
     harness::{
         desktop_notifications::{
-            NotificationUrgency, dismiss_notifications, invoke_latest_notification,
-            notifications_mentioning, wait_for_notification, wait_for_notification_withdrawn,
+            DesktopNotification, NotificationUrgency, listed_notifications,
+            notifications_mentioning,
         },
         fixture_corpus::FixtureSample,
-        journey_progress::announce_step,
         lazaret_application::{
-            ApplicationAction, TrayStatus, activate_application_action, lazaret_window_is_visible,
-            wait_for_lazaret_window, wait_for_tray_status,
+            ApplicationAction, activate_application_action, lazaret_window_is_visible,
         },
         quarantine_page::show_quarantine_entry,
         session_widgets::{SessionWidgets, button, label_containing, row_titled},
         sway_windows::take_screenshot,
-        system_commands::{
-            as_root, journal_text, settle, succeed, unit_journal_lines_mentioning, wait_until,
-        },
         ui_messages::{MessageCatalog, findings, host, text_before_placeholder},
     },
     remote_nodes::{
-        fake_internet::wait_for_first_request,
+        fake_internet::requests_to,
         fake_internet_protocol::{
             BAZAAR_FIXTURE_FAMILY, FakeInternetScenario, FakeRoute, NetworkCondition,
         },
@@ -30,81 +27,43 @@ use crate::vm_journeys::{
     },
 };
 
-const ON_ACCESS_UNIT: &str = "clamav-clamonacc.service";
+const THROWAWAY_DOWNLOAD: &str = "throwaway.exe";
+const DOWNLOAD_WHILE_CLOSED: &str = "while-closed.exe";
 
-fn wait_until_blocked(file_path: &str) {
-    wait_until(
-        &format!("on-access scanning blocking {file_path}"),
-        Duration::from_secs(60),
-        || {
-            matches!(
-                fs::read(file_path),
-                Err(read_failure) if read_failure.kind() == std::io::ErrorKind::PermissionDenied
-            )
-        },
-    );
-}
-
-fn wait_until_missing(file_path: &str) {
-    wait_until(&format!("{file_path} disappearing"), SHORT_WAIT, || {
-        !Path::new(file_path).exists()
-    });
-}
-
-fn found_line_count(file_path: &str) -> usize {
-    unit_journal_lines_mentioning(ON_ACCESS_UNIT, file_path)
-        .iter()
-        .filter(|journal_line| journal_line.ends_with("FOUND"))
-        .count()
-}
-
-fn assert_lines_stay_at(file_path: &str, settle_duration: Duration) {
-    let settled_count = found_line_count(file_path);
-    settle(settle_duration);
-    let final_count = found_line_count(file_path);
-    assert_eq!(
-        final_count, settled_count,
-        "{file_path} kept producing detections: {settled_count} -> {final_count}"
-    );
-}
-
-pub fn lazaret_starts_without_window() {
-    announce_step("logging in starts Lazaret through the module, without a window");
+pub fn check_started_without_window() {
     assert!(
         !lazaret_window_is_visible(),
         "Lazaret started with a window"
     );
 }
 
-pub fn on_access_scanning_is_ready() {
-    announce_step("on-access scanning is ready");
-    as_root(&["systemctl", "restart", ON_ACCESS_UNIT]);
-    wait_until("clamonacc watching Downloads", LONG_WAIT, || {
-        journal_text(&["-u", ON_ACCESS_UNIT]).contains("ClamInotif: watching")
-    });
+pub fn place_invoice_download(journey_paths: &JourneyPaths) {
+    FixtureSample::EicarInvoice.place_at(journey_paths.blocked_invoice());
 }
 
-pub fn downloaded_invoice_raises_one_urgent_alert(blocked_file: &str) {
-    announce_step("a downloaded invoice is blocked and raises one urgent alert");
-    FixtureSample::EicarInvoice.place_at(blocked_file);
-    wait_until_blocked(blocked_file);
-    let blocked_heading = text_before_placeholder(|signature_name| {
-        findings::malware_blocked_signature(&MessageCatalog::source_language(), signature_name)
-    });
-    let matching_alerts = wait_for_notification(blocked_file);
+fn single_alert_mentioning(mentioned_text: &str) -> DesktopNotification {
+    let mut matching_alerts = notifications_mentioning(mentioned_text);
     assert_eq!(
         matching_alerts.len(),
         1,
-        "expected one notification, got {}",
+        "expected one notification mentioning {mentioned_text}, got {}",
         matching_alerts.len()
     );
+    matching_alerts.remove(0)
+}
+
+pub fn check_invoice_alert(journey_paths: &JourneyPaths) {
+    let invoice_alert = single_alert_mentioning(&journey_paths.blocked_invoice());
+    let blocked_heading = text_before_placeholder(|signature_name| {
+        findings::malware_blocked_signature(&MessageCatalog::source_language(), signature_name)
+    });
     assert!(
-        matching_alerts[0].shown_text.contains(&blocked_heading),
+        invoice_alert.shown_text.contains(&blocked_heading),
         "the alert does not say {blocked_heading:?}: {}",
-        matching_alerts[0].shown_text
+        invoice_alert.shown_text
     );
     assert_eq!(
-        matching_alerts[0].urgency,
+        invoice_alert.urgency,
         NotificationUrgency::Critical,
         "the alert is not urgent"
     );
@@ -113,35 +72,37 @@ pub fn downloaded_invoice_raises_one_urgent_alert(blocked_file: &str) {
         FixtureSample::EicarInvoice.signature_prefix(),
     );
     assert!(
-        matching_alerts[0]
+        invoice_alert
             .shown_text
             .contains(&blocked_signature_heading),
         "the alert does not name the signature with {blocked_signature_heading:?}: {}",
-        matching_alerts[0].shown_text
+        invoice_alert.shown_text
     );
-    assert_lines_stay_at(blocked_file, Duration::from_secs(8));
-    wait_for_tray_status(TrayStatus::NeedsAttention);
 }
 
-pub fn alert_opens_detection_and_look_up_sends_only_signature(session_widgets: &SessionWidgets) {
-    announce_step(
-        "the alert opens the detection, and Look Up sends MalwareBazaar only the signature name",
-    );
-    let look_up_button = button(findings::look_up_incident_signature(
+fn look_up_button() -> WidgetTarget {
+    button(findings::look_up_incident_signature(
         &MessageCatalog::source_language(),
-    ));
-    invoke_latest_notification();
-    wait_for_lazaret_window();
+    ))
+}
+
+pub fn look_up_signature_while_bazaar_refuses(session_widgets: &SessionWidgets) {
     FakeInternetScenario::default()
         .with_network(NetworkCondition::RefusedConnections)
         .apply();
-    session_widgets.press(&look_up_button);
+    session_widgets.press(&look_up_button());
     session_widgets.await_shown(&label_containing(text_before_placeholder(|request_text| {
         host::request_failed_bazaar(&MessageCatalog::source_language(), request_text)
     })));
     FakeInternetScenario::default().apply();
-    session_widgets.press(&look_up_button);
-    let lookup_request = wait_for_first_request(FakeRoute::BazaarGetClamavinfo);
+    session_widgets.press(&look_up_button());
+}
+
+pub fn check_signature_look_up(session_widgets: &SessionWidgets) {
+    let lookup_requests = requests_to(FakeRoute::BazaarGetClamavinfo);
+    let [lookup_request] = lookup_requests.as_slice() else {
+        panic!("expected one lookup request, got {lookup_requests:?}");
+    };
     assert!(
         lookup_request
             .text_field("clamav")
@@ -161,59 +122,52 @@ pub fn alert_opens_detection_and_look_up_sends_only_signature(session_widgets: &
     take_screenshot("detection_looked_up");
 }
 
-pub fn quarantining_from_timeline_neutralises_file(
-    session_widgets: &SessionWidgets,
-    blocked_file: &str,
-    quarantine_directory: &str,
-) {
-    announce_step("quarantining from the timeline neutralises the file");
+pub fn quarantine_from_timeline(session_widgets: &SessionWidgets) {
     session_widgets.press(&button(findings::quarantine_incident(
         &MessageCatalog::source_language(),
     )));
-    wait_until_missing(blocked_file);
+}
+
+pub fn check_timeline_quarantine(session_widgets: &SessionWidgets, journey_paths: &JourneyPaths) {
     session_widgets.await_shown(&label_containing(findings::moved_quarantine(
         &MessageCatalog::source_language(),
     )));
-    wait_for_tray_status(TrayStatus::Active);
     show_quarantine_entry(session_widgets, "invoice", FixtureSample::EicarInvoice);
-    let payload_entries = fs::read_dir(quarantine_directory).unwrap_or_else(|listing_failure| {
-        panic!("{quarantine_directory} is unreadable: {listing_failure}")
-    });
-    for payload_entry in payload_entries.flatten() {
-        let payload_path = payload_entry.path();
-        let payload_bytes = fs::read(&payload_path).unwrap_or_else(|read_failure| {
-            panic!("{} is unreadable: {read_failure}", payload_path.display())
+    let quarantine_directory = &journey_paths.quarantine_directory;
+    fs::read_dir(quarantine_directory)
+        .unwrap_or_else(|listing_failure| {
+            panic!("{quarantine_directory} is unreadable: {listing_failure}")
+        })
+        .map(|payload_entry| payload_entry.unwrap().path())
+        .for_each(|payload_path| {
+            let payload_bytes = fs::read(&payload_path).unwrap_or_else(|read_failure| {
+                panic!("{} is unreadable: {read_failure}", payload_path.display())
+            });
+            assert!(
+                !contains_bytes(&payload_bytes, b"EICAR-STANDARD"),
+                "the quarantined payload {} still holds the EICAR text",
+                payload_path.display()
+            );
         });
-        assert!(
-            !contains_bytes(&payload_bytes, b"EICAR-STANDARD"),
-            "the quarantined payload {} still holds the EICAR text",
-            payload_path.display()
-        );
-    }
 }
 
-pub fn tray_action_opens_detections(session_widgets: &SessionWidgets) {
-    announce_step("the tray action opens the Detections page");
+pub fn open_detections_from_tray(session_widgets: &SessionWidgets) {
     activate_application_action(ApplicationAction::OpenDetections);
     session_widgets.await_shown(&label_containing(
         findings::access_scanning_scheduled_scans(&MessageCatalog::source_language()),
     ));
 }
 
-pub fn deleting_takes_two_choices_and_withdraws_alert(
-    session_widgets: &SessionWidgets,
-    journey_paths: &JourneyPaths,
-) {
-    announce_step("deleting takes two choices and withdraws the alert that is still showing");
-    dismiss_notifications();
-    let deleted_file = journey_paths.download("throwaway.exe");
-    FixtureSample::EicarInvoice.place_at(&deleted_file);
-    wait_until_blocked(&deleted_file);
-    wait_for_notification(&deleted_file);
+pub fn place_throwaway_download(journey_paths: &JourneyPaths) {
+    FixtureSample::EicarInvoice.place_at(journey_paths.download(THROWAWAY_DOWNLOAD));
+}
+
+pub fn delete_throwaway_download(session_widgets: &SessionWidgets, journey_paths: &JourneyPaths) {
+    let deleted_file = journey_paths.download(THROWAWAY_DOWNLOAD);
     let ask_deletion_button = button(findings::ask_incident_deletion(
         &MessageCatalog::source_language(),
     ));
-    session_widgets.press_until_shown(&row_titled("throwaway.exe"), &ask_deletion_button);
+    session_widgets.press_until_shown(&row_titled(THROWAWAY_DOWNLOAD), &ask_deletion_button);
     session_widgets.press(&ask_deletion_button);
     assert!(
         Path::new(&deleted_file).exists(),
@@ -222,35 +176,27 @@ pub fn deleting_takes_two_choices_and_withdraws_alert(
     session_widgets.press(&button(findings::delete_incident_file(
         &MessageCatalog::source_language(),
     )));
-    wait_until_missing(&deleted_file);
-    wait_for_notification_withdrawn(&deleted_file);
-    wait_for_tray_status(TrayStatus::Active);
 }
 
-pub fn colleague_file_on_team_share_is_blocked() {
-    announce_step("a file a colleague put on the team share is blocked when it is opened");
-    dismiss_notifications();
-    let shared_file = colleague_places_on_team_share(FixtureSample::EicarInvoice);
-    wait_until_blocked(&shared_file);
-    wait_for_notification(&shared_file);
+pub fn colleague_places_invoice_on_team_share() {
+    colleague_places_on_team_share(FixtureSample::EicarInvoice);
 }
 
-pub fn missed_detections_summarised_at_next_start(journey_paths: &JourneyPaths) {
-    announce_step("detections missed while closed are summarised once at the next start");
-    let missed_while_closed = journey_paths.download("while-closed.exe");
-    dismiss_notifications();
-    succeed("systemctl", &["--user", "stop", "lazaret.service"]);
-    FixtureSample::EicarInvoice.place_at(&missed_while_closed);
-    wait_until_blocked(&missed_while_closed);
-    settle(Duration::from_secs(2));
-    succeed("systemctl", &["--user", "start", "lazaret.service"]);
-    wait_for_notification(&findings::count_detection_not_running(
-        &MessageCatalog::source_language(),
-        1,
-    ));
+pub fn place_download_while_closed(journey_paths: &JourneyPaths) {
+    FixtureSample::EicarInvoice.place_at(journey_paths.download(DOWNLOAD_WHILE_CLOSED));
+}
+
+pub fn check_missed_detections_summary(journey_paths: &JourneyPaths) {
+    let missed_summary =
+        findings::count_detection_not_running(&MessageCatalog::source_language(), 1);
     assert!(
-        notifications_mentioning(&missed_while_closed).is_empty(),
+        listed_notifications()
+            .iter()
+            .any(|desktop_notification| desktop_notification.shown_text.contains(&missed_summary)),
+        "no notification says {missed_summary:?}"
+    );
+    assert!(
+        notifications_mentioning(&journey_paths.download(DOWNLOAD_WHILE_CLOSED)).is_empty(),
         "alerted individually about a missed file"
     );
-    assert_lines_stay_at(&missed_while_closed, Duration::from_secs(10));
 }

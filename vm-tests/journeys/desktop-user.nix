@@ -20,7 +20,9 @@
         machine.wait_for_open_port(listening_port, addr="internet", timeout=timedelta(seconds=60))
     for listening_port in (2049, 8081):
         machine.wait_for_open_port(listening_port, addr="fileserver", timeout=timedelta(seconds=60))
-    run_journey("desktop-user-journey")
+  ''
+  + builtins.readFile ./desktop_user_journey.py
+  + ''
     with subtest("nothing knocked on a closed port of the fake internet"):
         refused_connections = [
             kernel_line for kernel_line in internet.succeed("dmesg").splitlines() if "refused connection" in kernel_line

@@ -1,8 +1,6 @@
-use std::time::Duration;
-
 use serde_json::Value;
 
-use crate::vm_journeys::harness::system_commands::{succeed, wait_until};
+use crate::vm_journeys::harness::system_commands::succeed;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NotificationUrgency {
@@ -78,29 +76,4 @@ pub fn notifications_mentioning(mentioned_text: &str) -> Vec<DesktopNotification
         .into_iter()
         .filter(|desktop_notification| desktop_notification.shown_text.contains(mentioned_text))
         .collect()
-}
-
-pub fn wait_for_notification(mentioned_text: &str) -> Vec<DesktopNotification> {
-    wait_until(
-        &format!("a notification mentioning {mentioned_text:?}"),
-        Duration::from_secs(60),
-        || !notifications_mentioning(mentioned_text).is_empty(),
-    );
-    notifications_mentioning(mentioned_text)
-}
-
-pub fn wait_for_notification_withdrawn(mentioned_text: &str) {
-    wait_until(
-        &format!("the withdrawal of the notification mentioning {mentioned_text:?}"),
-        Duration::from_secs(30),
-        || notifications_mentioning(mentioned_text).is_empty(),
-    );
-}
-
-pub fn invoke_latest_notification() {
-    succeed("makoctl", &["invoke"]);
-}
-
-pub fn dismiss_notifications() {
-    succeed("makoctl", &["dismiss", "--all"]);
 }

@@ -9,7 +9,7 @@ use gtk_scene_capture::{
     virtual_pointer_input::{ScreenPosition, ScreenSize, VirtualPointerInput},
 };
 
-use crate::vm_journeys::harness::system_commands::{poll_until, poll_within};
+use crate::vm_journeys::harness::widget_polling::{poll_until, poll_within};
 
 const ACCESSIBILITY_BUS_NAME: &str = "org.a11y.Bus";
 const ACCESSIBILITY_BUS_PATH: &str = "/org/a11y/bus";
@@ -181,6 +181,18 @@ impl SessionWidgets {
         self.wait_for_widget(widget_target, timeout);
     }
 
+    pub fn await_any_shown(&self, widget_targets: &[WidgetTarget], timeout: Duration) {
+        poll_until(
+            &format!("showing one of {widget_targets:?}"),
+            timeout,
+            || {
+                widget_targets
+                    .iter()
+                    .find(|widget_target| self.is_shown(widget_target))
+            },
+        );
+    }
+
     pub fn is_shown_within(&self, widget_target: &WidgetTarget, timeout: Duration) -> bool {
         self.located_within(widget_target, timeout).is_some()
     }
@@ -334,15 +346,6 @@ impl SessionWidgets {
         self.async_runtime
             .block_on(self.accessible_tree.describe_widget_input(&located_widget))
             .unwrap_or_else(|lookup_failure| format!("unreadable: {lookup_failure}"))
-    }
-
-    pub fn describe_ancestry_of_named(&self, name_fragment: &str) -> Vec<String> {
-        self.async_runtime
-            .block_on(
-                self.accessible_tree
-                    .describe_ancestry_of_named(name_fragment),
-            )
-            .unwrap_or_default()
     }
 
     pub fn describe_shown_widgets(&self) -> Vec<String> {

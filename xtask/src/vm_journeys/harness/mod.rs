@@ -7,3 +7,4 @@ pub mod session_widgets;
 pub mod sway_windows;
 pub mod system_commands;
 pub mod ui_messages;
+pub mod widget_polling;

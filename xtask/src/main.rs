@@ -36,8 +36,9 @@ use crate::{
     task_failure::TaskFailure,
     vm_fixture_corpus::build_vm_fixture_corpus,
     vm_journeys::{
-        FakeInternetServerOptions, JourneyName, TeamSharePlacementOptions,
-        describe_session_widgets, run_vm_journey, serve_fake_internet, serve_team_share_placement,
+        FakeInternetServerOptions, JourneyStep, TeamSharePlacementOptions,
+        describe_session_widgets, run_vm_journey_step, serve_fake_internet,
+        serve_team_share_placement,
     },
 };
 
@@ -98,8 +99,8 @@ enum RepositoryTask {
         output_directory: PathBuf,
     },
     VmJourney {
-        #[arg(value_enum)]
-        journey_name: JourneyName,
+        #[command(subcommand)]
+        journey_step: JourneyStep,
     },
     DescribeSessionWidgets,
     UpdateGeneratedDocs(GeneratedDocsInputs),
@@ -140,8 +141,8 @@ fn run_repository_task(repository_task: RepositoryTask) -> Result<(), TaskFailur
         RepositoryTask::BuildVmFixtures { output_directory } => {
             build_vm_fixture_corpus(&output_directory)
         }
-        RepositoryTask::VmJourney { journey_name } => {
-            run_vm_journey(journey_name);
+        RepositoryTask::VmJourney { journey_step } => {
+            run_vm_journey_step(journey_step);
             Ok(())
         }
         RepositoryTask::ServeFakeInternet(server_options) => {

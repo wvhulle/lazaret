@@ -4531,7 +4531,6 @@ dependencies = [
  "futures-util",
  "gtk_scene_capture",
  "hex",
- "lazaret-clamav-admin-proxy",
  "lazaret-translation-codegen",
  "libsqlite3-sys",
  "md-5",

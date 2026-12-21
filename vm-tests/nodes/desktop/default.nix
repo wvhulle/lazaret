@@ -48,6 +48,7 @@
     etc."lazaret-test/samples".source = "${fixtureCorpus}/samples";
     systemPackages = [
       pkgs.curl
+      pkgs.jq
       pkgs.sqlite
       xtask
     ];

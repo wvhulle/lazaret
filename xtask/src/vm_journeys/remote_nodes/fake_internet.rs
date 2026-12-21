@@ -1,7 +1,5 @@
-use std::time::Duration;
-
 use crate::vm_journeys::{
-    harness::system_commands::{poll_until, settle, succeed},
+    harness::system_commands::succeed,
     remote_nodes::fake_internet_protocol::{FakeInternetScenario, FakeRoute, LoggedRequest},
 };
 
@@ -50,27 +48,4 @@ pub fn requests_to(fake_route: FakeRoute) -> Vec<LoggedRequest> {
         .into_iter()
         .filter(|logged_request| logged_request.route_name == fake_route)
         .collect()
-}
-
-pub fn wait_for_request_after(
-    fake_route: FakeRoute,
-    earlier_count: usize,
-    timeout: Duration,
-) -> LoggedRequest {
-    poll_until(&format!("a {fake_route:?} request"), timeout, || {
-        requests_to(fake_route).into_iter().nth(earlier_count)
-    })
-}
-
-pub fn wait_for_first_request(fake_route: FakeRoute) -> LoggedRequest {
-    wait_for_request_after(fake_route, 0, Duration::from_secs(60))
-}
-
-pub fn request_count_stays(fake_route: FakeRoute, expected_count: usize) {
-    settle(Duration::from_secs(5));
-    let routed_count = requests_to(fake_route).len();
-    assert_eq!(
-        routed_count, expected_count,
-        "{fake_route:?} was requested {routed_count} times, expected {expected_count}"
-    );
 }
