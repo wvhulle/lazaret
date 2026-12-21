@@ -7,7 +7,9 @@ use relm4::{
 };
 
 use crate::{
-    application_window::protection_evidence_refresh::{EvidenceRefresh, GatheredEvidence},
+    application_window::protection_evidence_refresh::{
+        EvidenceRefresh, EvidenceUpdate, GatheredEvidence,
+    },
     host_services::{
         clamav_programs::distribution_install_guides::{
             DistributionFamily, detect_distribution_family,
@@ -71,6 +73,19 @@ pub enum OnAccessPageInput {
     SettingsNoticeReceived(EngineSettingsNotice),
     StepRequested(TimelineStepRowOutput<OnAccessAction>),
     LogToastRequested(String),
+}
+
+impl From<EvidenceUpdate> for OnAccessPageInput {
+    fn from(evidence_update: EvidenceUpdate) -> Self {
+        match evidence_update {
+            EvidenceUpdate::RefreshChanged(evidence_refresh) => {
+                Self::EvidenceRefreshChanged(evidence_refresh)
+            }
+            EvidenceUpdate::Gathered(gathered_evidence) => {
+                Self::EvidenceGathered(gathered_evidence)
+            }
+        }
+    }
 }
 
 impl From<EngineSettingsSectionsOutput> for OnAccessPageInput {

@@ -1,6 +1,9 @@
 use jiff::Timestamp;
 
-use crate::host_services::protection_evidence::host_protection_evidence::ProtectionEvidence;
+use crate::{
+    host_services::protection_evidence::host_protection_evidence::ProtectionEvidence,
+    shared_widgets::loading_indicators::FirstLoad,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EvidenceRefresh {
@@ -35,6 +38,24 @@ pub enum GatheredEvidence {
         protection_evidence: Box<ProtectionEvidence>,
         gathered_at: Timestamp,
     },
+}
+
+#[derive(Clone, Debug)]
+pub enum EvidenceUpdate {
+    RefreshChanged(EvidenceRefresh),
+    Gathered(GatheredEvidence),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EvidenceRefreshRequested;
+
+impl From<&GatheredEvidence> for FirstLoad {
+    fn from(gathered_evidence: &GatheredEvidence) -> Self {
+        match gathered_evidence {
+            GatheredEvidence::NotGatheredYet => Self::StillLoading,
+            GatheredEvidence::Gathered { .. } => Self::LoadFinished,
+        }
+    }
 }
 
 impl EvidenceRefresh {

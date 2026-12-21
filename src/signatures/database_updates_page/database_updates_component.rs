@@ -7,7 +7,9 @@ use relm4::{
 };
 
 use crate::{
-    application_window::protection_evidence_refresh::{EvidenceRefresh, GatheredEvidence},
+    application_window::protection_evidence_refresh::{
+        EvidenceRefresh, EvidenceUpdate, GatheredEvidence,
+    },
     host_services::{
         activity_history::activity_history_database::{
             ActivityEntryRecord, ActivityHistory, ActivityHistoryFailure,
@@ -107,6 +109,19 @@ pub enum DatabaseUpdatesPageInput {
     StepRequested(TimelineStepRowOutput<DatabaseUpdateAction>),
     HistoryEntryActivated { row_position: usize },
     HistoryReloadRequested,
+}
+
+impl From<EvidenceUpdate> for DatabaseUpdatesPageInput {
+    fn from(evidence_update: EvidenceUpdate) -> Self {
+        match evidence_update {
+            EvidenceUpdate::RefreshChanged(evidence_refresh) => {
+                Self::EvidenceRefreshChanged(evidence_refresh)
+            }
+            EvidenceUpdate::Gathered(gathered_evidence) => {
+                Self::EvidenceGathered(gathered_evidence)
+            }
+        }
+    }
 }
 
 #[derive(Debug)]

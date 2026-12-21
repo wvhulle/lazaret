@@ -22,8 +22,8 @@ use crate::{
         },
         keyboard_shortcuts_dialog::page_help_url,
         protection_evidence_refresh::{
-            EvidenceRefresh, EvidenceRefreshTransition, EvidenceRefreshTrigger, GatheredEvidence,
-            GatheringStart,
+            EvidenceRefresh, EvidenceRefreshRequested, EvidenceRefreshTransition,
+            EvidenceRefreshTrigger, EvidenceUpdate, GatheredEvidence, GatheringStart,
         },
         scan_slot_arbiter::{ScanSlot, ScanSlotEvent, ScanSlotReply, ScanSlotTransition},
         sidebar_area_status::{
@@ -52,8 +52,7 @@ use crate::{
             sent_samples_state::SentSamplesPageOutput,
         },
         trusted_detections_page::trusted_detections_component::{
-            TrustedDetectionsPage, TrustedDetectionsPageInit, TrustedDetectionsPageInput,
-            TrustedDetectionsPageOutput,
+            TrustedDetectionsPage, TrustedDetectionsPageInit, TrustedDetectionsPageOutput,
         },
     },
     host_services::{
@@ -88,7 +87,7 @@ use crate::{
             scan_profiles_dialog::scan_profile_store::ScanProfileStore,
         },
         on_access_page::{
-            on_access_component::{OnAccessPage, OnAccessPageInit, OnAccessPageInput},
+            on_access_component::{OnAccessPage, OnAccessPageInit},
             on_access_state::OnAccessPageOutput,
         },
         removable_drives_page::{
@@ -98,7 +97,7 @@ use crate::{
             removable_drives_state::RemovableDrivesPageOutput,
         },
         scan_engine_page::{
-            scan_engine_component::{ScanEnginePage, ScanEnginePageInit, ScanEnginePageInput},
+            scan_engine_component::{ScanEnginePage, ScanEnginePageInit},
             scan_engine_state::ScanEnginePageOutput,
         },
         scheduled_scans_page::{
@@ -106,7 +105,6 @@ use crate::{
             scheduled_scans_component::{
                 ScheduledScansPage, ScheduledScansPageInit, ScheduledScansPageInput,
             },
-            scheduled_scans_state::ScheduledScansPageOutput,
         },
     },
     shared_widgets::{
@@ -127,8 +125,7 @@ use crate::{
             database_updates_state::DatabaseUpdatesPageOutput,
         },
         signature_sources_page::signature_sources_component::{
-            SignatureSourcesPage, SignatureSourcesPageInit, SignatureSourcesPageInput,
-            SignatureSourcesPageOutput,
+            SignatureSourcesPage, SignatureSourcesPageInit, SignatureSourcesPageOutput,
         },
     },
     translated_messages,
@@ -174,6 +171,7 @@ pub struct PageNavigation {
     sent_samples_page: Controller<SentSamplesPage>,
     evidence_refresh: EvidenceRefresh,
     gathered_evidence: GatheredEvidence,
+    evidence_subscribers: Vec<EvidenceSubscriber>,
     area_summaries: Vec<SidebarAreaSummary>,
     status_publisher: StatusPublisher,
     _unit_watch: RunningStream,
@@ -413,14 +411,21 @@ const fn forwarded_on_access_output(on_access_output: OnAccessPageOutput) -> Pag
     }
 }
 
-const fn forwarded_scheduled_scans_output(
-    scheduled_scans_output: ScheduledScansPageOutput,
-) -> PageNavigationInput {
-    match scheduled_scans_output {
-        ScheduledScansPageOutput::EvidenceRefreshRequested => {
-            PageNavigationInput::EvidenceRefreshRequested
-        }
+impl From<EvidenceRefreshRequested> for PageNavigationInput {
+    fn from(_refresh_request: EvidenceRefreshRequested) -> Self {
+        Self::EvidenceRefreshRequested
     }
+}
+
+type EvidenceSubscriber = Box<dyn Fn(EvidenceUpdate)>;
+
+fn evidence_subscriber<Page>(page_controller: &Controller<Page>) -> EvidenceSubscriber
+where
+    Page: Component,
+    Page::Input: From<EvidenceUpdate>,
+{
+    let page_sender = page_controller.sender().clone();
+    Box::new(move |evidence_update| page_sender.emit(Page::Input::from(evidence_update)))
 }
 
 fn register_page_actions(
@@ -568,30 +573,7 @@ impl PageNavigation {
             gathering_start,
         } = self.evidence_refresh.after_trigger(refresh_trigger);
         self.evidence_refresh = next_refresh;
-        self.signature_sources_page
-            .emit(SignatureSourcesPageInput::EvidenceRefreshChanged(
-                next_refresh,
-            ));
-        self.database_updates_page
-            .emit(DatabaseUpdatesPageInput::EvidenceRefreshChanged(
-                next_refresh,
-            ));
-        self.scan_engine_page
-            .emit(ScanEnginePageInput::EvidenceRefreshChanged(next_refresh));
-        self.on_access_page
-            .emit(OnAccessPageInput::EvidenceRefreshChanged(next_refresh));
-        self.scheduled_scans_page
-            .emit(ScheduledScansPageInput::EvidenceRefreshChanged(
-                next_refresh,
-            ));
-        self.detections_page
-            .emit(BackgroundDetectionsPageInput::EvidenceRefreshChanged(
-                next_refresh,
-            ));
-        self.trusted_detections_page
-            .emit(TrustedDetectionsPageInput::EvidenceRefreshChanged(
-                next_refresh,
-            ));
+        self.notify_evidence_subscribers(&EvidenceUpdate::RefreshChanged(next_refresh));
         match gathering_start {
             GatheringStart::StartGathering => {
                 let lazaret_schedule_enabled = lazaret_schedule_is_enabled();
@@ -615,6 +597,12 @@ impl PageNavigation {
             }
             GatheringStart::KeepWaiting => {}
         }
+    }
+
+    fn notify_evidence_subscribers(&self, evidence_update: &EvidenceUpdate) {
+        self.evidence_subscribers
+            .iter()
+            .for_each(|notify_page| notify_page(evidence_update.clone()));
     }
 
     fn show_plain_toast(&self, toast_text: String) {
@@ -855,7 +843,7 @@ impl Component for PageNavigation {
                 system_bus: system_bus.clone(),
                 user_bus: user_bus.clone(),
             })
-            .forward(sender.input_sender(), forwarded_scheduled_scans_output);
+            .forward(sender.input_sender(), PageNavigationInput::from);
         let sent_samples_page = SentSamplesPage::builder()
             .launch(SentSamplesPageInit {
                 message_catalog: Rc::clone(&message_catalog),
@@ -901,6 +889,16 @@ impl Component for PageNavigation {
                 .register(pending_updates.publish_on(publication_bus))
                 .drop_on_shutdown()
         });
+        let evidence_subscribers: Vec<EvidenceSubscriber> = vec![
+            evidence_subscriber(&signature_sources_page),
+            evidence_subscriber(&database_updates_page),
+            evidence_subscriber(&scan_engine_page),
+            evidence_subscriber(&on_access_page),
+            evidence_subscriber(&scheduled_scans_page),
+            evidence_subscriber(&scan_page),
+            evidence_subscriber(&detections_page),
+            evidence_subscriber(&trusted_detections_page),
+        ];
         let mut model = Self {
             message_catalog: Rc::clone(&message_catalog),
             moment_formatters,
@@ -930,6 +928,7 @@ impl Component for PageNavigation {
             sent_samples_page,
             evidence_refresh: EvidenceRefresh::NothingRunning,
             gathered_evidence: GatheredEvidence::NotGatheredYet,
+            evidence_subscribers,
             area_summaries: Vec::new(),
             status_publisher,
             _unit_watch: run_stream(
@@ -1169,37 +1168,9 @@ impl Component for PageNavigation {
                     gathered_at,
                 };
                 self.refresh_area_summaries();
-                self.signature_sources_page
-                    .emit(SignatureSourcesPageInput::EvidenceGathered(
-                        self.gathered_evidence.clone(),
-                    ));
-                self.database_updates_page
-                    .emit(DatabaseUpdatesPageInput::EvidenceGathered(
-                        self.gathered_evidence.clone(),
-                    ));
-                self.scan_engine_page
-                    .emit(ScanEnginePageInput::EvidenceGathered(
-                        self.gathered_evidence.clone(),
-                    ));
-                self.on_access_page
-                    .emit(OnAccessPageInput::EvidenceGathered(
-                        self.gathered_evidence.clone(),
-                    ));
-                self.scheduled_scans_page
-                    .emit(ScheduledScansPageInput::EvidenceGathered(
-                        self.gathered_evidence.clone(),
-                    ));
-                self.scan_page.emit(ScanPageInput::EvidenceGathered(
+                self.notify_evidence_subscribers(&EvidenceUpdate::Gathered(
                     self.gathered_evidence.clone(),
                 ));
-                self.detections_page
-                    .emit(BackgroundDetectionsPageInput::EvidenceGathered(
-                        self.gathered_evidence.clone(),
-                    ));
-                self.trusted_detections_page
-                    .emit(TrustedDetectionsPageInput::EvidenceGathered(
-                        self.gathered_evidence.clone(),
-                    ));
                 if let GatheredEvidence::Gathered {
                     protection_evidence,
                     gathered_at,

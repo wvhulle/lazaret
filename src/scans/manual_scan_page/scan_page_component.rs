@@ -18,7 +18,7 @@ use tempfile::NamedTempFile;
 
 use crate::{
     application_window::{
-        application_pages::ApplicationPage, protection_evidence_refresh::GatheredEvidence,
+        application_pages::ApplicationPage, protection_evidence_refresh::EvidenceUpdate,
         scan_slot_arbiter::DeviceScanActivity,
     },
     host_services::{
@@ -206,11 +206,17 @@ pub enum ScanPageInput {
     ExportResultsRequested,
     ToastRequested(String),
     SystemScanToastShown(SystemScanToast),
-    EvidenceGathered(GatheredEvidence),
+    EvidenceUpdated(EvidenceUpdate),
     EvidenceRefreshRequested,
     QuarantineEntriesChanged,
     ClamavReportConfirmed(ClamavReportRequest),
     HistoryReloadRequested,
+}
+
+impl From<EvidenceUpdate> for ScanPageInput {
+    fn from(evidence_update: EvidenceUpdate) -> Self {
+        Self::EvidenceUpdated(evidence_update)
+    }
 }
 
 #[derive(Debug)]
@@ -1119,10 +1125,11 @@ impl Component for ScanPage {
                 self.toaster
                     .add_toast(system_scan_toast.shown_toast(&message_catalog));
             }
-            ScanPageInput::EvidenceGathered(gathered_evidence) => {
+            ScanPageInput::EvidenceUpdated(EvidenceUpdate::Gathered(gathered_evidence)) => {
                 self.system_scan_section
                     .emit(SystemScanSectionInput::EvidenceGathered(gathered_evidence));
             }
+            ScanPageInput::EvidenceUpdated(EvidenceUpdate::RefreshChanged(_evidence_refresh)) => {}
             ScanPageInput::EvidenceRefreshRequested => {
                 let _shell_closed = sender.output(ScanPageOutput::EvidenceRefreshRequested);
             }

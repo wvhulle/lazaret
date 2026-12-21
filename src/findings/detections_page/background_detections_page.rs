@@ -13,7 +13,7 @@ use tokio::task::spawn_blocking;
 use crate::{
     application_window::{
         application_actions::{ONLINE_SERVICES_ACTION_NAME, PreferencesAction},
-        protection_evidence_refresh::{EvidenceRefresh, GatheredEvidence},
+        protection_evidence_refresh::{EvidenceRefresh, EvidenceUpdate, GatheredEvidence},
         sidebar_area_status::{AreaSummary, detections_summary},
     },
     findings::detections_page::{
@@ -130,6 +130,19 @@ pub enum BackgroundDetectionsPageInput {
     EvidenceRefreshChanged(EvidenceRefresh),
     EvidenceGathered(GatheredEvidence),
     AlertStepRequested(TimelineStepRowOutput<AlertStepAction>),
+}
+
+impl From<EvidenceUpdate> for BackgroundDetectionsPageInput {
+    fn from(evidence_update: EvidenceUpdate) -> Self {
+        match evidence_update {
+            EvidenceUpdate::RefreshChanged(evidence_refresh) => {
+                Self::EvidenceRefreshChanged(evidence_refresh)
+            }
+            EvidenceUpdate::Gathered(gathered_evidence) => {
+                Self::EvidenceGathered(gathered_evidence)
+            }
+        }
+    }
 }
 
 #[derive(Debug)]

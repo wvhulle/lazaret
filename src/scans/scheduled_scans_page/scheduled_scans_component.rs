@@ -1,12 +1,11 @@
 use std::rc::Rc;
 
-use relm4::{
-    Component, ComponentController, ComponentParts, ComponentSender, Controller,
-    abstractions::Toaster, adw, adw::prelude::*, gtk, prelude::FactoryVecDeque,
-};
+use relm4::{Component, ComponentController, ComponentParts, ComponentSender, Controller, adw};
 
 use crate::{
-    application_window::protection_evidence_refresh::{EvidenceRefresh, GatheredEvidence},
+    application_window::protection_evidence_refresh::{
+        EvidenceRefreshRequested, EvidenceUpdate, GatheredEvidence,
+    },
     host_services::{
         activity_history::activity_history_database::ActivityHistory,
         clamav_programs::distribution_install_guides::{
@@ -18,7 +17,6 @@ use crate::{
     scans::scheduled_scans_page::{
         scan_schedule_component::{ScanScheduleSection, ScanScheduleSectionInit},
         scheduled_scans_presentation::{ScheduledScanAction, scheduled_scans_page_steps},
-        scheduled_scans_state::ScheduledScansPageOutput,
     },
     shared_widgets::{
         activity_entries::{
@@ -27,14 +25,9 @@ use crate::{
                 ActivityHistoryGroup, ActivityHistoryGroupInit, ActivityHistoryGroupInput,
             },
         },
-        loading_indicators::{
-            BUSY_PAGE_NAME, FirstLoad, IDLE_PAGE_NAME, LOADED_PAGE_NAME, LOADING_PAGE_NAME,
-            busy_page_name, loading_status_page,
-        },
-        step_timeline::{
-            copied_command::copy_command_to_clipboard,
-            timeline_step_contents::TimelineStepRowOutput,
-            timeline_step_row::{TimelineStepRow, show_timeline_steps},
+        evidence_page_frame::{
+            EvidencePageFrame, EvidencePageFrameInit, EvidencePageFrameInput,
+            EvidencePageFrameOutput, EvidencePageTexts,
         },
     },
     translated_messages,
@@ -51,37 +44,39 @@ pub struct ScheduledScansPageInit {
 }
 
 pub struct ScheduledScansPage {
-    pub message_catalog: Rc<MessageCatalog>,
+    message_catalog: Rc<MessageCatalog>,
     moment_formatters: Rc<MomentFormatters>,
-    toaster: Toaster,
-    status_rows: FactoryVecDeque<TimelineStepRow<ScheduledScanAction>>,
     distribution_family: DistributionFamily,
-    evidence_refresh: EvidenceRefresh,
     gathered_evidence: GatheredEvidence,
-    schedule_section: Controller<ScanScheduleSection>,
+    evidence_frame: Controller<EvidencePageFrame<ScheduledScanAction>>,
+    _schedule_section: Controller<ScanScheduleSection>,
     history_group: Controller<ActivityHistoryGroup>,
 }
 
 #[derive(Debug)]
 pub enum ScheduledScansPageInput {
     RefreshRequested,
-    EvidenceRefreshChanged(EvidenceRefresh),
-    EvidenceGathered(GatheredEvidence),
+    EvidenceUpdated(EvidenceUpdate),
     HistoryReloadRequested,
-    StepRequested(TimelineStepRowOutput<ScheduledScanAction>),
+}
+
+impl From<EvidenceUpdate> for ScheduledScansPageInput {
+    fn from(evidence_update: EvidenceUpdate) -> Self {
+        Self::EvidenceUpdated(evidence_update)
+    }
+}
+
+fn page_input_for_frame_output(
+    frame_output: EvidencePageFrameOutput<ScheduledScanAction>,
+) -> ScheduledScansPageInput {
+    match frame_output {
+        EvidencePageFrameOutput::RefreshRequested => ScheduledScansPageInput::RefreshRequested,
+        EvidencePageFrameOutput::ActionChosen(chosen_action) => match chosen_action {},
+    }
 }
 
 impl ScheduledScansPage {
-    const fn first_load(&self) -> FirstLoad {
-        match self.gathered_evidence {
-            GatheredEvidence::NotGatheredYet => FirstLoad::StillLoading,
-            GatheredEvidence::Gathered { .. } => FirstLoad::LoadFinished,
-        }
-    }
-
-    fn show_status_steps(&mut self) {
-        let message_catalog = Rc::clone(&self.message_catalog);
-        let moment_formatters = Rc::clone(&self.moment_formatters);
+    fn show_status_steps(&self) {
         let GatheredEvidence::Gathered {
             protection_evidence,
             gathered_at,
@@ -89,17 +84,16 @@ impl ScheduledScansPage {
         else {
             return;
         };
-        show_timeline_steps(
-            &message_catalog,
-            &mut self.status_rows,
-            scheduled_scans_page_steps(
-                &message_catalog,
-                protection_evidence,
-                &moment_formatters,
-                *gathered_at,
-                self.distribution_family,
-            ),
-        );
+        self.evidence_frame
+            .emit(EvidencePageFrameInput::StepsChanged(
+                scheduled_scans_page_steps(
+                    &self.message_catalog,
+                    protection_evidence,
+                    &self.moment_formatters,
+                    *gathered_at,
+                    self.distribution_family,
+                ),
+            ));
     }
 }
 
@@ -107,44 +101,12 @@ impl ScheduledScansPage {
 impl Component for ScheduledScansPage {
     type Init = ScheduledScansPageInit;
     type Input = ScheduledScansPageInput;
-    type Output = ScheduledScansPageOutput;
+    type Output = EvidenceRefreshRequested;
     type CommandOutput = ();
 
     view! {
         adw::ToastOverlay {
-            #[wrap(Some)]
-            set_child = &adw::ToolbarView {
-                add_top_bar = &adw::HeaderBar {
-                    pack_end = &gtk::Stack {
-                        add_named[Some(IDLE_PAGE_NAME)] = &gtk::Button {
-                            set_icon_name: "view-refresh-symbolic",
-                            set_tooltip_text: Some(&translated_messages::scans::check_again_scheduled_tooltip(&model.message_catalog)),
-                            connect_clicked => ScheduledScansPageInput::RefreshRequested,
-                        },
-                        add_named[Some(BUSY_PAGE_NAME)] = &adw::Spinner {
-                            set_halign: gtk::Align::Center,
-                            set_valign: gtk::Align::Center,
-                            set_tooltip_text: Some(&translated_messages::scans::checking_scheduled_tooltip(&model.message_catalog)),
-                        },
-                        #[watch]
-                        set_visible_child_name: busy_page_name(model.evidence_refresh.is_running()),
-                    },
-                },
-
-                #[wrap(Some)]
-                set_content = &gtk::Stack {
-                    #[local_ref]
-                    add_named[Some(LOADING_PAGE_NAME)] = status_loading_page -> adw::StatusPage {},
-                    add_named[Some(LOADED_PAGE_NAME)] = &adw::PreferencesPage {
-                        add: status_group,
-
-                        add: model.schedule_section.widget(),
-                        add: model.history_group.widget(),
-                    },
-                    #[watch]
-                    set_visible_child_name: model.first_load().shown_page_name(),
-                },
-            },
+            set_child: Some(model.evidence_frame.widget()),
         }
     }
 
@@ -160,51 +122,58 @@ impl Component for ScheduledScansPage {
         root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
-        let model = Self {
-            message_catalog: Rc::clone(&message_catalog),
-            moment_formatters: Rc::clone(&moment_formatters),
-            toaster: Toaster::new(&root),
-            status_rows: FactoryVecDeque::builder()
-                .launch(
-                    adw::PreferencesGroup::builder()
-                        .title(translated_messages::scans::status_scheduled_title(
-                            &message_catalog,
-                        ))
-                        .build(),
-                )
-                .forward(
-                    sender.input_sender(),
-                    ScheduledScansPageInput::StepRequested,
+        let schedule_section = ScanScheduleSection::builder()
+            .launch(ScanScheduleSectionInit {
+                message_catalog: Rc::clone(&message_catalog),
+                moment_formatters: Rc::clone(&moment_formatters),
+                sandbox_kind,
+                system_bus,
+                user_bus,
+            })
+            .detach();
+        let history_group = ActivityHistoryGroup::builder()
+            .launch(ActivityHistoryGroupInit {
+                message_catalog: Rc::clone(&message_catalog),
+                moment_formatters: Rc::clone(&moment_formatters),
+                activity_history,
+                history_filter: ActivityHistoryFilter::ScheduledScans,
+                group_title: translated_messages::scans::scheduled_runs_title(&message_catalog),
+                group_description: translated_messages::scans::lazaret_schedule_ran_description(
+                    &message_catalog,
                 ),
-            distribution_family: detect_distribution_family(sandbox_kind),
-            evidence_refresh: EvidenceRefresh::NothingRunning,
-            gathered_evidence: GatheredEvidence::NotGatheredYet,
-            schedule_section: ScanScheduleSection::builder()
-                .launch(ScanScheduleSectionInit {
-                    message_catalog: Rc::clone(&message_catalog),
-                    moment_formatters: Rc::clone(&moment_formatters),
-                    sandbox_kind,
-                    system_bus,
-                    user_bus,
-                })
-                .detach(),
-            history_group: ActivityHistoryGroup::builder()
-                .launch(ActivityHistoryGroupInit {
-                    message_catalog: Rc::clone(&message_catalog),
-                    moment_formatters,
-                    activity_history,
-                    history_filter: ActivityHistoryFilter::ScheduledScans,
-                    group_title: translated_messages::scans::scheduled_runs_title(&message_catalog),
-                    group_description: translated_messages::scans::lazaret_schedule_ran_description(
+            })
+            .detach();
+        let evidence_frame = EvidencePageFrame::builder()
+            .launch(EvidencePageFrameInit {
+                message_catalog: Rc::clone(&message_catalog),
+                toast_overlay: root.clone(),
+                page_texts: EvidencePageTexts {
+                    refresh_tooltip: translated_messages::scans::check_again_scheduled_tooltip(
                         &message_catalog,
                     ),
-                })
-                .detach(),
+                    checking_tooltip: translated_messages::scans::checking_scheduled_tooltip(
+                        &message_catalog,
+                    ),
+                    loading_title: translated_messages::scans::checking_schedule(&message_catalog),
+                    status_title: translated_messages::scans::status_scheduled_title(
+                        &message_catalog,
+                    ),
+                },
+                content_groups: vec![
+                    schedule_section.widget().clone(),
+                    history_group.widget().clone(),
+                ],
+            })
+            .forward(sender.input_sender(), page_input_for_frame_output);
+        let model = Self {
+            message_catalog,
+            moment_formatters,
+            distribution_family: detect_distribution_family(sandbox_kind),
+            gathered_evidence: GatheredEvidence::NotGatheredYet,
+            evidence_frame,
+            _schedule_section: schedule_section,
+            history_group,
         };
-        let status_group = &model.status_rows.widget().clone();
-        let status_loading_page = &loading_status_page(
-            &translated_messages::scans::checking_schedule(&message_catalog),
-        );
         let widgets = view_output!();
         ComponentParts { model, widgets }
     }
@@ -213,34 +182,27 @@ impl Component for ScheduledScansPage {
         &mut self,
         page_input: ScheduledScansPageInput,
         sender: ComponentSender<Self>,
-        root: &Self::Root,
+        _root: &Self::Root,
     ) {
-        let message_catalog = Rc::clone(&self.message_catalog);
         match page_input {
             ScheduledScansPageInput::RefreshRequested => {
-                let _shell_closed =
-                    sender.output(ScheduledScansPageOutput::EvidenceRefreshRequested);
+                let _shell_closed = sender.output(EvidenceRefreshRequested);
             }
-            ScheduledScansPageInput::EvidenceRefreshChanged(evidence_refresh) => {
-                self.evidence_refresh = evidence_refresh;
-            }
-            ScheduledScansPageInput::EvidenceGathered(gathered_evidence) => {
-                self.gathered_evidence = gathered_evidence;
-                self.show_status_steps();
-                self.history_group
-                    .emit(ActivityHistoryGroupInput::ReloadRequested);
+            ScheduledScansPageInput::EvidenceUpdated(evidence_update) => {
+                self.evidence_frame
+                    .emit(EvidencePageFrameInput::EvidenceUpdated(
+                        evidence_update.clone(),
+                    ));
+                if let EvidenceUpdate::Gathered(gathered_evidence) = evidence_update {
+                    self.gathered_evidence = gathered_evidence;
+                    self.show_status_steps();
+                    self.history_group
+                        .emit(ActivityHistoryGroupInput::ReloadRequested);
+                }
             }
             ScheduledScansPageInput::HistoryReloadRequested => {
                 self.history_group
                     .emit(ActivityHistoryGroupInput::ReloadRequested);
-            }
-            ScheduledScansPageInput::StepRequested(TimelineStepRowOutput::ActionChosen(
-                chosen_action,
-            )) => match chosen_action {},
-            ScheduledScansPageInput::StepRequested(TimelineStepRowOutput::CopyRequested(
-                copied_command,
-            )) => {
-                copy_command_to_clipboard(root, &self.toaster, &message_catalog, &copied_command);
             }
         }
     }

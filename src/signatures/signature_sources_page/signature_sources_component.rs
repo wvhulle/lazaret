@@ -8,7 +8,7 @@ use relm4::{
 use crate::{
     application_window::{
         application_actions::ONLINE_SERVICES_ACTION,
-        protection_evidence_refresh::{EvidenceRefresh, GatheredEvidence},
+        protection_evidence_refresh::{EvidenceRefresh, EvidenceUpdate, GatheredEvidence},
     },
     host_services::{
         clamav_programs::{
@@ -51,6 +51,19 @@ pub enum SignatureSourcesPageInput {
     EvidenceGathered(GatheredEvidence),
     GuidanceRequested(AuditCheckRowOutput),
     DocumentationOpenFailed(gtk::glib::Error),
+}
+
+impl From<EvidenceUpdate> for SignatureSourcesPageInput {
+    fn from(evidence_update: EvidenceUpdate) -> Self {
+        match evidence_update {
+            EvidenceUpdate::RefreshChanged(evidence_refresh) => {
+                Self::EvidenceRefreshChanged(evidence_refresh)
+            }
+            EvidenceUpdate::Gathered(gathered_evidence) => {
+                Self::EvidenceGathered(gathered_evidence)
+            }
+        }
+    }
 }
 
 #[derive(Debug)]

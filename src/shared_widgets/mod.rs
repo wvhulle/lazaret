@@ -4,6 +4,7 @@ pub mod component_streams;
 pub mod database_migration_failure_text;
 pub mod detected_file;
 pub mod engine_settings;
+pub mod evidence_page_frame;
 pub mod host_read_failure_text;
 pub mod journal_follow_failure_text;
 pub mod listed_spin_row;

@@ -6,7 +6,9 @@ use relm4::{
 };
 
 use crate::{
-    application_window::protection_evidence_refresh::{EvidenceRefresh, GatheredEvidence},
+    application_window::protection_evidence_refresh::{
+        EvidenceRefresh, EvidenceUpdate, GatheredEvidence,
+    },
     findings::trusted_detections_page::{
         trusted_detections_presentation::{
             TrustedDetectionsStepAction, trusted_detections_status_steps,
@@ -56,6 +58,19 @@ pub enum TrustedDetectionsPageInput {
     StepRequested(TimelineStepRowOutput<TrustedDetectionsStepAction>),
     ToastRequested(String),
     TrustListChanged,
+}
+
+impl From<EvidenceUpdate> for TrustedDetectionsPageInput {
+    fn from(evidence_update: EvidenceUpdate) -> Self {
+        match evidence_update {
+            EvidenceUpdate::RefreshChanged(evidence_refresh) => {
+                Self::EvidenceRefreshChanged(evidence_refresh)
+            }
+            EvidenceUpdate::Gathered(gathered_evidence) => {
+                Self::EvidenceGathered(gathered_evidence)
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
