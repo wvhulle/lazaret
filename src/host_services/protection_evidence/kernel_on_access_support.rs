@@ -9,7 +9,6 @@ use flate2::read::GzDecoder;
 use crate::host_services::desktop::flatpak_sandbox::{SandboxKind, readable_host_path};
 
 const COMPRESSED_KERNEL_CONFIG_PATH: &str = "/proc/config.gz";
-const KERNEL_RELEASE_PATH: &str = "/proc/sys/kernel/osrelease";
 const BOOT_DIRECTORY: &str = "/boot";
 const PERMISSION_EVENTS_OPTION: &str = "CONFIG_FANOTIFY_ACCESS_PERMISSIONS";
 const INOTIFY_WATCH_LIMIT_PATH: &str = "/proc/sys/fs/inotify/max_user_watches";
@@ -22,8 +21,6 @@ pub enum KernelConfigReadFailure {
     KernelConfigUnreadable { failure_kind: io::ErrorKind },
     #[error("/proc/config.gz is not valid gzip")]
     CompressedConfigCorrupt,
-    #[error("the kernel release could not be read: {failure_kind}")]
-    KernelReleaseUnreadable { failure_kind: io::ErrorKind },
     #[error("the task reading the kernel configuration stopped before it finished")]
     ReadingTaskAborted,
 }
@@ -76,28 +73,20 @@ fn decompressed_config_text(compressed_bytes: &[u8]) -> Result<String, KernelCon
 
 pub struct KernelConfigLocations {
     pub compressed_config_path: PathBuf,
-    pub kernel_release_path: PathBuf,
+    pub kernel_release: String,
     pub boot_directory: PathBuf,
 }
 
-fn boot_config_path(
-    config_locations: &KernelConfigLocations,
-) -> Result<PathBuf, KernelConfigReadFailure> {
-    let kernel_release =
-        fs::read_to_string(&config_locations.kernel_release_path).map_err(|read_failure| {
-            KernelConfigReadFailure::KernelReleaseUnreadable {
-                failure_kind: read_failure.kind(),
-            }
-        })?;
-    Ok(config_locations
+fn boot_config_path(config_locations: &KernelConfigLocations) -> PathBuf {
+    config_locations
         .boot_directory
-        .join(format!("config-{}", kernel_release.trim())))
+        .join(format!("config-{}", config_locations.kernel_release))
 }
 
 fn boot_config_text(
     config_locations: &KernelConfigLocations,
 ) -> Result<String, KernelConfigReadFailure> {
-    fs::read(boot_config_path(config_locations)?)
+    fs::read(boot_config_path(config_locations))
         .map(|config_bytes| String::from_utf8_lossy(&config_bytes).into_owned())
         .map_err(|read_failure| match read_failure.kind() {
             io::ErrorKind::NotFound => KernelConfigReadFailure::NoKernelConfigFound,
@@ -131,7 +120,10 @@ pub fn blocking_support_in_files(
 pub fn inspect_kernel_blocking_support(sandbox_kind: SandboxKind) -> KernelBlockingSupport {
     blocking_support_in_files(&KernelConfigLocations {
         compressed_config_path: readable_host_path(sandbox_kind, COMPRESSED_KERNEL_CONFIG_PATH),
-        kernel_release_path: readable_host_path(sandbox_kind, KERNEL_RELEASE_PATH),
+        kernel_release: rustix::system::uname()
+            .release()
+            .to_string_lossy()
+            .into_owned(),
         boot_directory: readable_host_path(sandbox_kind, BOOT_DIRECTORY),
     })
 }
@@ -198,7 +190,7 @@ mod kernel_on_access_support_tests {
     fn locations_in(temporary_root: &Path) -> KernelConfigLocations {
         KernelConfigLocations {
             compressed_config_path: temporary_root.join("config.gz"),
-            kernel_release_path: temporary_root.join("osrelease"),
+            kernel_release: "6.12.9-lazaret".to_owned(),
             boot_directory: temporary_root.join("boot"),
         }
     }
@@ -244,15 +236,6 @@ mod kernel_on_access_support_tests {
     fn without_proc_config_the_boot_config_of_the_running_release_is_read() {
         let temporary_root = tempfile::tempdir().expect("temporary root");
         let config_locations = locations_in(temporary_root.path());
-        assert_eq!(
-            blocking_support_in_files(&config_locations),
-            KernelBlockingSupport::KernelConfigUnreadable(
-                KernelConfigReadFailure::KernelReleaseUnreadable {
-                    failure_kind: io::ErrorKind::NotFound
-                }
-            )
-        );
-        fs::write(&config_locations.kernel_release_path, "6.12.9-lazaret\n").expect("osrelease");
         assert_eq!(
             blocking_support_in_files(&config_locations),
             KernelBlockingSupport::KernelConfigUnreadable(

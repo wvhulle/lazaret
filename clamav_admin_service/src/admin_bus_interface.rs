@@ -11,6 +11,7 @@ use clamd_configuration::{
 };
 use jiff::Timestamp;
 use tokio::sync::Mutex;
+use tracing::warn;
 use zbus::{Connection, connection::Builder, interface, message::Header};
 
 use crate::{
@@ -58,7 +59,7 @@ fn changes_for_prompt(setting_changes: &SettingChanges) -> Result<String, AdminR
                     .join(", ")
             })
             .map_err(|rendering_failure| {
-                eprintln!("the requested settings could not be shown: {rendering_failure}");
+                warn!(error = %rendering_failure, "the requested settings could not be shown");
                 AdminRequestError::SettingValueInvalid
             }),
         SettingChanges::BackToSystem { setting_names } => Ok(format!(
@@ -242,7 +243,7 @@ impl<Authorizer: CallerAuthorizer> ClamavAdminService<Authorizer> {
                     .collect()
             })
             .map_err(|read_failure| {
-                eprintln!("the tunable settings could not be read: {read_failure}");
+                warn!(error = %read_failure, "the tunable settings could not be read");
                 AdminRequestError::ConfigurationUnreadable
             })
     }

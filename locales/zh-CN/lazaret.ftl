@@ -280,7 +280,6 @@ scans-largest-file-scanned = 扫描的最大文件
 scans-no-kernel-config-found = /proc/config.gz 和 /boot 中的内核配置文件都不存在。
 scans-kernel-config-unreadable = 无法读取内核配置。
 scans-compressed-config-corrupt = 无法解压 /proc/config.gz。
-scans-kernel-release-unreadable = 无法读取正在运行的内核版本。
 scans-reading-task-aborted-config = 读取内核配置在完成前停止了。
 scans-blocks-detected-files = 检测到的文件会被拦截
 scans-prevention-off = 文件会被检查，但检测到的文件不会被拦截

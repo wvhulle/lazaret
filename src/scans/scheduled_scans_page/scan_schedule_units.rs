@@ -167,17 +167,20 @@ pub fn service_unit_text(launcher_words: &[String], scan_schedule: &ScanSchedule
         scan_schedule.skip_on_battery.then_some("--skip-on-battery"),
         scan_schedule.auto_quarantine.then_some("--auto-quarantine"),
     ];
-    let command_words =
-        launcher_words
-            .iter()
-            .map(|launcher_word| systemd_quoted_argument(launcher_word))
-            .chain(std::iter::once("--scheduled-scan".to_owned()))
-            .chain(option_arguments.into_iter().flatten().map(str::to_owned))
-            .chain(scan_schedule.scan_targets.iter().flat_map(|scan_target| {
-                ["--target".to_owned(), systemd_quoted_argument(scan_target)]
-            }))
-            .collect::<Vec<_>>()
-            .join(" ");
+    let command_words = launcher_words
+        .iter()
+        .map(|launcher_word| systemd_quoted_argument(launcher_word))
+        .chain(std::iter::once("scheduled-scan".to_owned()))
+        .chain(option_arguments.into_iter().flatten().map(str::to_owned))
+        .chain(std::iter::once("--".to_owned()))
+        .chain(
+            scan_schedule
+                .scan_targets
+                .iter()
+                .map(|scan_target| systemd_quoted_argument(scan_target)),
+        )
+        .collect::<Vec<_>>()
+        .join(" ");
     SERVICE_TEMPLATE.replace("@EXEC_START@", &command_words)
 }
 
@@ -466,7 +469,7 @@ mod scan_schedule_units_tests {
     fn service_arguments_cannot_expand_or_break_quoting() {
         let unit_text = service_unit_text(&["/usr/bin/lazaret".to_owned()], &weekly_schedule());
         assert!(unit_text.contains(
-            "ExecStart=\"/usr/bin/lazaret\" --scheduled-scan --skip-on-battery --target \"/home/a \
+            "ExecStart=\"/usr/bin/lazaret\" scheduled-scan --skip-on-battery -- \"/home/a \
              b/100%%$$HOME\\\"x\"\n"
         ));
         assert!(unit_text.contains("Nice=19"));
@@ -480,7 +483,7 @@ mod scan_schedule_units_tests {
         );
         assert!(unit_text.contains(
             "ExecStart=\"flatpak\" \"run\" \"--command=lazaret\" \
-             \"page.codeberg.wvhulle.Lazaret\" --scheduled-scan "
+             \"page.codeberg.wvhulle.Lazaret\" scheduled-scan "
         ));
     }
 

@@ -310,7 +310,6 @@ scans-largest-file-scanned = Største fil som skannes
 scans-no-kernel-config-found = Verken /proc/config.gz eller kjernens oppsettsfil i /boot finnes.
 scans-kernel-config-unreadable = Kjerneoppsettet kunne ikke leses.
 scans-compressed-config-corrupt = /proc/config.gz kunne ikke pakkes ut.
-scans-kernel-release-unreadable = Versjonen til kjernen som kjører, kunne ikke leses.
 scans-reading-task-aborted-config = Lesingen av kjerneoppsettet stoppet før den var ferdig.
 scans-blocks-detected-files = Oppdagede filer blokkeres
 scans-prevention-off = Filer sjekkes, men oppdagede filer blokkeres ikke

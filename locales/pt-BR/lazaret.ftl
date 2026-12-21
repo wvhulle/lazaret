@@ -310,7 +310,6 @@ scans-largest-file-scanned = Maior arquivo verificado
 scans-no-kernel-config-found = Não existe /proc/config.gz nem o arquivo de configuração do kernel em /boot.
 scans-kernel-config-unreadable = Não foi possível ler a configuração do kernel.
 scans-compressed-config-corrupt = Não foi possível descompactar /proc/config.gz.
-scans-kernel-release-unreadable = Não foi possível ler a versão do kernel em execução.
 scans-reading-task-aborted-config = A leitura da configuração do kernel parou antes de terminar.
 scans-blocks-detected-files = Os arquivos detectados são bloqueados
 scans-prevention-off = Os arquivos são verificados, mas os arquivos detectados não são bloqueados

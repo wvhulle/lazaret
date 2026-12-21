@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use clamav_admin_proxy::AdminRequestError;
+use tracing::warn;
 use zbus::{
     Connection,
     message::{Flags, Header},
@@ -49,14 +50,14 @@ fn subject_refusal(subject_failure: zbus_polkit::Error) -> AdminRequestError {
     match subject_failure {
         zbus_polkit::Error::MissingSender => AdminRequestError::CallerUnidentified,
         other_failure => {
-            eprintln!("the polkit subject could not be built: {other_failure}");
+            warn!(error = %other_failure, "the polkit subject could not be built");
             AdminRequestError::PolkitUnavailable
         }
     }
 }
 
 fn polkit_unavailable(polkit_failure: zbus::Error) -> AdminRequestError {
-    eprintln!("polkit could not be asked: {polkit_failure}");
+    warn!(error = %polkit_failure, "polkit could not be asked");
     AdminRequestError::PolkitUnavailable
 }
 

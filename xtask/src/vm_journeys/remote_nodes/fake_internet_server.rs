@@ -310,9 +310,13 @@ async fn answer_internet_request(
         requested_path,
         &form_fields,
     );
-    println!(
-        "{client_address} {requested_host} {request_method} {requested_path} -> {}",
-        routed_answer.status
+    tracing::info!(
+        client = %client_address,
+        host = %requested_host,
+        method = %request_method,
+        path = %requested_path,
+        status = %routed_answer.status,
+        "fake internet request"
     );
     fake_internet.memory().logged_requests.push(LoggedRequest {
         client_address: client_address.ip().to_string(),

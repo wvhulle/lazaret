@@ -3,8 +3,12 @@ use std::path::{Path, PathBuf};
 use bytesize::ByteSize;
 use relm4::gtk::{gio, gio::prelude::*};
 
+pub use crate::host_services::power_supply::upower_power_source::PowerSource;
 use crate::{
-    headless_modes::headless_scheduled_scan::{POWER_SUPPLY_DIRECTORY, host_runs_on_battery},
+    host_services::{
+        power_supply::upower_power_source::host_power_source,
+        systemd_bus::host_systemd_units::SystemBusAccess,
+    },
     shared_widgets::scan_runs::scan_results_section::scan_results_state::ScanResultsStatus,
 };
 
@@ -64,18 +68,12 @@ pub struct MountedDevice {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PowerSource {
-    OnMainsPower,
-    OnBattery,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DriveSizeReading {
     SizeRead(ByteSize),
     SizeUnreadable,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SettledDriveFacts {
     pub power_source: PowerSource,
     pub drive_size: DriveSizeReading,
@@ -177,12 +175,11 @@ fn filesystem_size(mount_path: &Path) -> DriveSizeReading {
     }
 }
 
-pub async fn mounted_drive_facts(mount_path: PathBuf) -> SettledDriveFacts {
-    let power_source = if host_runs_on_battery(Path::new(POWER_SUPPLY_DIRECTORY)) {
-        PowerSource::OnBattery
-    } else {
-        PowerSource::OnMainsPower
-    };
+pub async fn mounted_drive_facts(
+    system_bus: &SystemBusAccess,
+    mount_path: PathBuf,
+) -> SettledDriveFacts {
+    let power_source = host_power_source(system_bus).await;
     let drive_size = tokio::task::spawn_blocking(move || filesystem_size(&mount_path))
         .await
         .unwrap_or(DriveSizeReading::SizeUnreadable);
@@ -308,7 +305,7 @@ mod drive_mount_checks_tests {
             DriveSizeReading::SizeRead(ByteSize::gb(16)),
         );
         assert_eq!(
-            classify_settled_drive(ENABLED_SETTINGS, on_battery),
+            classify_settled_drive(ENABLED_SETTINGS, on_battery.clone()),
             SettledDriveCheck::DriveNotScanned(DriveSkipReason::SkippedOnBattery)
         );
         assert_eq!(

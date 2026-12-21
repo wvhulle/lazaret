@@ -777,6 +777,7 @@ impl Component for PageNavigation {
                 message_catalog: Rc::clone(&message_catalog),
                 moment_formatters: Rc::clone(&moment_formatters),
                 sandbox_kind,
+                system_bus: system_bus.clone(),
                 quarantine_vault: quarantine_vault.clone(),
                 activity_history: activity_history.clone(),
                 file_list_directory: data_directory,

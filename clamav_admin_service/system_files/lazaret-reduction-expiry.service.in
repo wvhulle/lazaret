@@ -4,7 +4,7 @@ ConditionPathExists=/var/lib/lazaret/live-overrides.toml
 
 [Service]
 Type=oneshot
-ExecStart=@ADMIN_SERVICE_PATH@ expire
+ExecStart=@ADMIN_SERVICE_PATH@ expire-reductions
 ReadWritePaths=/var/lib/lazaret
 CapabilityBoundingSet=CAP_DAC_READ_SEARCH
 PrivateTmp=yes

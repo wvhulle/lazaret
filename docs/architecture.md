@@ -160,7 +160,7 @@ flowchart LR
     journal[("journal: clamd, clamonacc")] -->|wakeup| service
     service --> alert["notification and Detections page"]
     service -->|ProtectionStatus1| panel["desktop panel"]
-    timer["lazaret-scheduled-scan.timer"] --> scheduled["lazaret --scheduled-scan"]
+    timer["lazaret-scheduled-scan.timer"] --> scheduled["lazaret scheduled-scan"]
     scheduled --> scanner["clamdscan or clamscan"]
     scheduled --> history[("history")]
 ```

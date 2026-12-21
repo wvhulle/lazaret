@@ -310,7 +310,6 @@ scans-largest-file-scanned = Legnagyobb vizsgált fájl
 scans-no-kernel-config-found = Sem a /proc/config.gz, sem a kernel /boot könyvtárban lévő konfigurációs fájlja nem létezik.
 scans-kernel-config-unreadable = A kernelkonfiguráció nem olvasható.
 scans-compressed-config-corrupt = A /proc/config.gz nem tömöríthető ki.
-scans-kernel-release-unreadable = A futó kernel kiadása nem olvasható.
 scans-reading-task-aborted-config = A kernelkonfiguráció olvasása a befejezés előtt leállt.
 scans-blocks-detected-files = Az észlelt fájlok blokkolva vannak
 scans-prevention-off = A fájlok ellenőrzése megtörténik, de az észlelt fájlok nincsenek blokkolva

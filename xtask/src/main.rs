@@ -8,6 +8,7 @@ mod fixture_clamav_programs;
 mod fixture_systemd_service;
 mod flatpak_bundle;
 mod generated_docs;
+mod journal_subscriber;
 mod metainfo_release_stamp;
 mod page_screenshots;
 mod release_publishing;
@@ -144,9 +145,11 @@ fn run_repository_task(repository_task: RepositoryTask) -> Result<(), TaskFailur
             Ok(())
         }
         RepositoryTask::ServeFakeInternet(server_options) => {
+            journal_subscriber::install_journal_subscriber()?;
             Ok(serve_fake_internet(server_options)?)
         }
         RepositoryTask::ServeTeamSharePlacement(placement_options) => {
+            journal_subscriber::install_journal_subscriber()?;
             Ok(serve_team_share_placement(placement_options)?)
         }
         RepositoryTask::UpdateGeneratedDocs(docs_inputs) => {

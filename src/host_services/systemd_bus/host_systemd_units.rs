@@ -38,7 +38,7 @@ impl SystemBusAccess {
         }
     }
 
-    fn connection(&self) -> zbus::Result<&Connection> {
+    pub fn connection(&self) -> zbus::Result<&Connection> {
         match self {
             Self::SystemBusConnected(bus_connection) => Ok(bus_connection),
             Self::SystemBusUnreachable(connect_failure) => Err(connect_failure.clone()),

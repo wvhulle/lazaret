@@ -1,5 +1,4 @@
 use std::{
-    fs,
     path::{Path, PathBuf},
     process::ExitCode,
     time::Instant,
@@ -8,6 +7,7 @@ use std::{
 use futures::{StreamExt, future::ready, stream};
 use jiff::Timestamp;
 use relm4::gtk::glib;
+use tracing::error;
 
 use crate::{
     host_services::{
@@ -34,7 +34,9 @@ use crate::{
         lazaret_database::locked_database_connection::{
             lazaret_database_path, quarantine_owner_lock_path,
         },
+        power_supply::upower_power_source::{PowerSource, host_power_source},
         quarantine_vault::quarantine_entry_database::QuarantineVault,
+        systemd_bus::host_systemd_units::SystemBusAccess,
     },
     translated_messages,
     translated_messages::MessageCatalog,
@@ -42,55 +44,12 @@ use crate::{
 
 const THREATS_FOUND_EXIT_CODE: u8 = 1;
 const SCAN_FAILED_EXIT_CODE: u8 = 2;
-pub const POWER_SUPPLY_DIRECTORY: &str = "/sys/class/power_supply";
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ScheduledScanOptions {
     pub skip_on_battery: bool,
     pub auto_quarantine: bool,
     pub scan_targets: Vec<PathBuf>,
-}
-
-pub fn parse_scheduled_scan_options(
-    program_arguments: impl IntoIterator<Item = String>,
-) -> Option<ScheduledScanOptions> {
-    let mut remaining_arguments = program_arguments.into_iter().skip(1).peekable();
-    remaining_arguments.next_if(|first_argument| first_argument == "--scheduled-scan")?;
-    let mut scan_options = ScheduledScanOptions::default();
-    while let Some(scan_argument) = remaining_arguments.next() {
-        match scan_argument.as_str() {
-            "--skip-on-battery" => scan_options.skip_on_battery = true,
-            "--auto-quarantine" => scan_options.auto_quarantine = true,
-            "--target" => scan_options
-                .scan_targets
-                .extend(remaining_arguments.next().map(PathBuf::from)),
-            _ignored_argument => {}
-        }
-    }
-    Some(scan_options)
-}
-
-pub fn host_runs_on_battery(power_supply_directory: &Path) -> bool {
-    let Ok(supply_entries) = fs::read_dir(power_supply_directory) else {
-        return false;
-    };
-    let supply_directories = supply_entries
-        .filter_map(Result::ok)
-        .map(|supply_entry| supply_entry.path())
-        .collect::<Vec<_>>();
-    let supply_value_is = |supply_directory: &Path, value_name: &str, expected_value: &str| {
-        fs::read_to_string(supply_directory.join(value_name))
-            .is_ok_and(|value_text| value_text.trim() == expected_value)
-    };
-    let mains_online = supply_directories.iter().any(|supply_directory| {
-        supply_value_is(supply_directory, "type", "Mains")
-            && supply_value_is(supply_directory, "online", "1")
-    });
-    let battery_discharging = supply_directories.iter().any(|supply_directory| {
-        supply_value_is(supply_directory, "type", "Battery")
-            && supply_value_is(supply_directory, "status", "Discharging")
-    });
-    !mains_online && battery_discharging
 }
 
 fn scan_status_of(scan_outcome: &CompletedScanOutcome) -> ScanActivityStatus {
@@ -184,7 +143,9 @@ async fn run_scheduled_scan_async(
     } else {
         scan_options.scan_targets.clone()
     };
-    if scan_options.skip_on_battery && host_runs_on_battery(Path::new(POWER_SUPPLY_DIRECTORY)) {
+    if scan_options.skip_on_battery
+        && host_power_source(&SystemBusAccess::connect().await).await == PowerSource::OnBattery
+    {
         let _history_unavailable = activity_history
             .record_activity(skipped_entry(&scan_targets))
             .await;
@@ -278,77 +239,8 @@ pub fn run_scheduled_scan(
             scan_options,
         )),
         Err(runtime_failure) => {
-            eprintln!("{runtime_failure}");
+            error!(error = %runtime_failure, "the scheduled scan runtime could not start");
             ExitCode::from(SCAN_FAILED_EXIT_CODE)
         }
-    }
-}
-
-#[cfg(test)]
-mod headless_scheduled_scan_tests {
-    use super::*;
-
-    fn arguments_of(listed_arguments: &[&str]) -> Vec<String> {
-        listed_arguments
-            .iter()
-            .map(|listed_argument| (*listed_argument).to_owned())
-            .collect()
-    }
-
-    fn write_power_supply(power_root: &Path, supply_name: &str, supply_values: &[&[&str; 2]]) {
-        let supply_directory = power_root.join(supply_name);
-        fs::create_dir_all(&supply_directory).expect("supply directory");
-        supply_values.iter().for_each(|supply_value| {
-            fs::write(supply_directory.join(supply_value[0]), supply_value[1])
-                .expect("supply value");
-        });
-    }
-
-    #[test]
-    fn only_the_scheduled_flag_selects_headless_mode() {
-        assert_eq!(
-            parse_scheduled_scan_options(arguments_of(&["lazaret", "/scan"])),
-            None
-        );
-        assert_eq!(
-            parse_scheduled_scan_options(arguments_of(&[
-                "lazaret",
-                "--scheduled-scan",
-                "--skip-on-battery",
-                "--auto-quarantine",
-                "--target",
-                "/one",
-                "--target",
-                "/two",
-            ])),
-            Some(ScheduledScanOptions {
-                skip_on_battery: true,
-                auto_quarantine: true,
-                scan_targets: vec![PathBuf::from("/one"), PathBuf::from("/two")],
-            })
-        );
-    }
-
-    #[test]
-    fn battery_state_needs_a_discharging_battery_without_mains() {
-        let power_root = tempfile::tempdir().expect("power root");
-        assert!(!host_runs_on_battery(power_root.path()));
-        write_power_supply(
-            power_root.path(),
-            "BAT0",
-            &[&["type", "Battery\n"], &["status", "Discharging\n"]],
-        );
-        assert!(host_runs_on_battery(power_root.path()));
-        write_power_supply(
-            power_root.path(),
-            "AC",
-            &[&["type", "Mains\n"], &["online", "1\n"]],
-        );
-        assert!(!host_runs_on_battery(power_root.path()));
-    }
-
-    #[test]
-    fn a_missing_power_supply_directory_is_not_battery_power() {
-        assert!(!host_runs_on_battery(Path::new("/nonexistent/power")));
     }
 }

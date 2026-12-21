@@ -1,9 +1,10 @@
 use std::path::PathBuf;
 
-use clap::{CommandFactory, FromArgMatches, Parser};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 
 use crate::{
     application_window::application_pages::{ALL_APPLICATION_PAGES, ApplicationPage},
+    headless_modes::headless_scheduled_scan::ScheduledScanOptions,
     translated_messages,
     translated_messages::MessageCatalog,
 };
@@ -99,6 +100,7 @@ const KEYBOARD_SHORTCUTS_NOTE: &str =
 #[derive(Parser)]
 #[command(
     name = "lazaret",
+    args_conflicts_with_subcommands = true,
     version,
     about = "Desktop front-end for the ClamAV installed on your system",
     after_help = KEYBOARD_SHORTCUTS_NOTE
@@ -114,6 +116,29 @@ struct StartupArguments {
     background: bool,
     #[arg(value_name = "PATH", help = "Files or folders to scan right away")]
     scan_targets: Vec<PathBuf>,
+    #[command(subcommand)]
+    headless_command: Option<HeadlessCommand>,
+}
+
+#[derive(Subcommand)]
+enum HeadlessCommand {
+    #[command(about = "Scan without a window, as the scan schedule's timer does")]
+    ScheduledScan {
+        #[arg(long, help = "Skip the scan while the computer runs on battery")]
+        skip_on_battery: bool,
+        #[arg(long, help = "Move detected files to quarantine")]
+        auto_quarantine: bool,
+        #[arg(
+            value_name = "PATH",
+            help = "Files or folders to scan; your home folder when none are given"
+        )]
+        scan_targets: Vec<PathBuf>,
+    },
+}
+
+pub enum LaunchRequest {
+    ScheduledScan(ScheduledScanOptions),
+    WindowSession(StartupRequest),
 }
 
 fn page_name_listing(message_catalog: &MessageCatalog) -> String {
@@ -140,10 +165,10 @@ fn page_name_listing(message_catalog: &MessageCatalog) -> String {
     format!("Pages for --page:\n{}", page_lines.join("\n"))
 }
 
-pub fn parse_startup_arguments(
+pub fn parse_launch_arguments(
     message_catalog: &MessageCatalog,
     command_line_arguments: impl IntoIterator<Item = String>,
-) -> Result<StartupRequest, clap::Error> {
+) -> Result<LaunchRequest, clap::Error> {
     let argument_matches = StartupArguments::command()
         .after_long_help(format!(
             "{}\n\n{KEYBOARD_SHORTCUTS_NOTE}",
@@ -151,7 +176,19 @@ pub fn parse_startup_arguments(
         ))
         .try_get_matches_from(command_line_arguments)?;
     let startup_arguments = StartupArguments::from_arg_matches(&argument_matches)?;
-    Ok(StartupRequest {
+    if let Some(HeadlessCommand::ScheduledScan {
+        skip_on_battery,
+        auto_quarantine,
+        scan_targets,
+    }) = startup_arguments.headless_command
+    {
+        return Ok(LaunchRequest::ScheduledScan(ScheduledScanOptions {
+            skip_on_battery,
+            auto_quarantine,
+            scan_targets,
+        }));
+    }
+    Ok(LaunchRequest::WindowSession(StartupRequest {
         startup_page: startup_arguments.page.as_deref().map_or(
             StartupPageRequest::RecognizedPage(DEFAULT_STARTUP_PAGE),
             StartupPageRequest::from_page_name,
@@ -162,21 +199,66 @@ pub fn parse_startup_arguments(
             .map(|scan_target| std::path::absolute(&scan_target).unwrap_or(scan_target))
             .collect(),
         start_in_background: startup_arguments.background,
-    })
+    }))
 }
 
 #[cfg(test)]
 mod startup_arguments_tests {
     use super::*;
 
-    fn parsed_arguments(command_line_arguments: &[&str]) -> StartupRequest {
-        parse_startup_arguments(
+    fn launch_request(command_line_arguments: &[&str]) -> LaunchRequest {
+        parse_launch_arguments(
             &crate::translated_messages::english_catalog(),
             command_line_arguments
                 .iter()
                 .map(|command_line_argument| (*command_line_argument).to_owned()),
         )
         .unwrap()
+    }
+
+    fn parsed_arguments(command_line_arguments: &[&str]) -> StartupRequest {
+        match launch_request(command_line_arguments) {
+            LaunchRequest::WindowSession(startup_request) => startup_request,
+            LaunchRequest::ScheduledScan(scan_options) => {
+                panic!("expected a window session, got {scan_options:?}")
+            }
+        }
+    }
+
+    #[test]
+    fn the_scheduled_flag_selects_headless_mode_with_its_options() {
+        match launch_request(&[
+            "lazaret",
+            "scheduled-scan",
+            "--skip-on-battery",
+            "--auto-quarantine",
+            "--",
+            "/one",
+            "/two",
+        ]) {
+            LaunchRequest::ScheduledScan(scan_options) => assert_eq!(
+                scan_options,
+                ScheduledScanOptions {
+                    skip_on_battery: true,
+                    auto_quarantine: true,
+                    scan_targets: vec![PathBuf::from("/one"), PathBuf::from("/two")],
+                }
+            ),
+            LaunchRequest::WindowSession(startup_request) => {
+                panic!("expected a scheduled scan, got {startup_request:?}")
+            }
+        }
+    }
+
+    #[test]
+    fn scheduled_options_need_the_scheduled_scan_command() {
+        assert!(
+            parse_launch_arguments(
+                &crate::translated_messages::english_catalog(),
+                ["lazaret", "--skip-on-battery"].map(ToOwned::to_owned),
+            )
+            .is_err()
+        );
     }
 
     #[test]

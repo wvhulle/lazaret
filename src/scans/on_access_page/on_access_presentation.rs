@@ -150,9 +150,6 @@ fn kernel_config_failure_text(
         KernelConfigReadFailure::CompressedConfigCorrupt => {
             translated_messages::scans::compressed_config_corrupt(message_catalog)
         }
-        KernelConfigReadFailure::KernelReleaseUnreadable { .. } => {
-            translated_messages::scans::kernel_release_unreadable(message_catalog)
-        }
         KernelConfigReadFailure::ReadingTaskAborted => {
             translated_messages::scans::reading_task_aborted_config(message_catalog)
         }

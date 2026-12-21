@@ -54,7 +54,7 @@ pub async fn summarised_form_fields(
     multipart_fields(body_bytes, boundary)
         .await
         .unwrap_or_else(|multipart_failure| {
-            eprintln!("an unreadable multipart body: {multipart_failure}");
+            tracing::warn!(error = %multipart_failure, "a multipart body could not be read");
             BTreeMap::new()
         })
 }

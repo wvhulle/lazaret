@@ -22,6 +22,7 @@ use crate::{
             locale_formatting::MomentFormatters, stored_settings::application_settings,
         },
         quarantine_vault::quarantine_entry_database::QuarantineVault,
+        systemd_bus::host_systemd_units::SystemBusAccess,
     },
     scans::removable_drives_page::{
         device_auto_scan_section::{
@@ -70,6 +71,7 @@ pub struct RemovableDrivesPageInit {
     pub message_catalog: Rc<MessageCatalog>,
     pub moment_formatters: Rc<MomentFormatters>,
     pub sandbox_kind: SandboxKind,
+    pub system_bus: SystemBusAccess,
     pub quarantine_vault: QuarantineVault,
     pub activity_history: ActivityHistory,
     pub file_list_directory: PathBuf,
@@ -104,6 +106,7 @@ pub struct RemovableDrivesPage {
     pub message_catalog: Rc<MessageCatalog>,
     pub moment_formatters: Rc<MomentFormatters>,
     sandbox_kind: SandboxKind,
+    system_bus: SystemBusAccess,
     toaster: Toaster,
     activity_history: ActivityHistory,
     file_list_directory: PathBuf,
@@ -242,8 +245,10 @@ impl RemovableDrivesPage {
                     drive_name,
                     mount_path: mounted_device.mount_path,
                 };
+                let system_bus = self.system_bus.clone();
                 sender.oneshot_command(async move {
-                    let settled_facts = mounted_drive_facts(scan_target.mount_path.clone()).await;
+                    let settled_facts =
+                        mounted_drive_facts(&system_bus, scan_target.mount_path.clone()).await;
                     RemovableDrivesPageCommand::DriveSettled {
                         scan_target,
                         settled_facts,
@@ -523,6 +528,7 @@ impl Component for RemovableDrivesPage {
             message_catalog: Rc::clone(&message_catalog),
             moment_formatters: Rc::clone(&moment_formatters),
             sandbox_kind,
+            system_bus: page_init.system_bus,
             toaster: Toaster::new(&root),
             activity_history: page_init.activity_history.clone(),
             file_list_directory: page_init.file_list_directory,

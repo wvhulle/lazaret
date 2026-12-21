@@ -280,7 +280,6 @@ scans-largest-file-scanned = Tệp lớn nhất được quét
 scans-no-kernel-config-found = Không tồn tại /proc/config.gz lẫn tệp cấu hình của nhân trong /boot.
 scans-kernel-config-unreadable = Không thể đọc cấu hình nhân.
 scans-compressed-config-corrupt = Không thể giải nén /proc/config.gz.
-scans-kernel-release-unreadable = Không thể đọc phiên bản của nhân đang chạy.
 scans-reading-task-aborted-config = Việc đọc cấu hình nhân đã dừng trước khi hoàn tất.
 scans-blocks-detected-files = Tệp bị phát hiện sẽ bị chặn
 scans-prevention-off = Tệp được kiểm tra, nhưng tệp bị phát hiện không bị chặn

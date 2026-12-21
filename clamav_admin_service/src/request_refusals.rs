@@ -1,5 +1,6 @@
 use clamav_admin_proxy::AdminRequestError;
 use clamd_configuration::trust_entry_names::TrustEntryRefusal;
+use tracing::warn;
 
 use crate::{
     detection_trust_files::TrustRefusal,
@@ -7,7 +8,7 @@ use crate::{
 };
 
 pub fn refusal_of_application(application_failure: &ApplicationFailure) -> AdminRequestError {
-    eprintln!("{application_failure}");
+    warn!(error = %application_failure, "a settings change was refused");
     match application_failure {
         ApplicationFailure::ChangeRefused(ChangeRefusal::NoChanges) => {
             AdminRequestError::NoChangesGiven
@@ -23,7 +24,7 @@ pub fn refusal_of_application(application_failure: &ApplicationFailure) -> Admin
 }
 
 pub fn refusal_of_trust(trust_refusal: &TrustRefusal) -> AdminRequestError {
-    eprintln!("{trust_refusal}");
+    warn!(error = %trust_refusal, "a trust change was refused");
     match trust_refusal {
         TrustRefusal::EntryRefused(TrustEntryRefusal::HashMalformed) => {
             AdminRequestError::FileHashInvalid

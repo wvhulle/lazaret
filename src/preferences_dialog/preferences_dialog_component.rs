@@ -5,6 +5,7 @@ use relm4::{
     adw::prelude::*,
     prelude::{ComponentController, Controller, FactoryVecDeque},
 };
+use tracing::warn;
 
 use crate::{
     host_services::{
@@ -269,7 +270,7 @@ impl Component for PreferencesDialog {
         match dialog_command {
             PreferencesDialogCommand::AutostartRequestFinished(Ok(())) => {}
             PreferencesDialogCommand::AutostartRequestFinished(Err(portal_failure)) => {
-                eprintln!("lazaret: the Background portal refused autostart: {portal_failure}");
+                warn!(error = %portal_failure, "the Background portal refused autostart");
             }
         }
     }

@@ -245,7 +245,7 @@ mod scanner_process_events_tests {
     fn record_process_id() {
         fs::write(
             env::var_os(PROCESS_ID_VARIABLE).expect("process id file"),
-            std::process::id().to_string(),
+            rustix::process::getpid().as_raw_nonzero().to_string(),
         )
         .expect("recorded process id");
     }

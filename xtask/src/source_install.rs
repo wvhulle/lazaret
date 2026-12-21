@@ -147,7 +147,7 @@ fn check_merge_keeps_base_config(base_config_path: &Path) -> Result<(), TaskFail
     fs::create_dir_all("/run/lazaret")?;
     run_tool(
         "lazaret-clamav-admin",
-        Command::new(CLAMAV_ADMIN_BINARY).arg("merge"),
+        Command::new(CLAMAV_ADMIN_BINARY).arg("merge-config"),
     )?;
     if fs::read(base_config_path)? == fs::read(MERGED_CLAMD_CONFIG_PATH)? {
         Ok(())
