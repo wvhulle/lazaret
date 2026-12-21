@@ -35,9 +35,7 @@ Check how old the signatures are, and press **Update Now** to download new ones 
 
 <img src="https://lazaret.app/screenshots/manual-scan.webp" width="800" alt="Recording of the Manual Scan page, then the profile manager opened with Manage Profiles">
 
-Drop files or folders on the page, or pass them on the command line, and press **Start Scan**. Profiles save a set of targets; exclusions skip folders and patterns in every scan.
-
-<img src="https://lazaret.app/screenshots/scan-exclusions.webp" width="800" alt="Recording of opening the exclusions from the Manual Scan page, with folders and patterns that scans skip">
+Drop files or folders on the page, or pass them on the command line, and press **Start Scan**. Profiles save a set of targets.
 
 The results list every threat with its severity, and files the scanner never reported on as a problem. From a threat you can quarantine, trust, exclude or report the file.
 
@@ -86,6 +84,10 @@ Open an entry to look up its hash, restore it or delete it. Lazaret checks every
 <img src="https://lazaret.app/screenshots/trusted-detections.webp" width="800" alt="Recording of the Trusted Detections page with the trusted files and ignored detections">
 
 Review what you trusted for yourself, and ClamAV's own [allow lists](https://docs.clamav.net/manual/Signatures/AllowLists.html), which apply to every user. Malware with administrator rights could hide itself there, so check that every entry was added on purpose.
+
+<img src="https://lazaret.app/screenshots/scan-exclusions.webp" width="800" alt="Recording of the exclusions on the Trusted Detections page, with folders and patterns that scans skip">
+
+Exclusions skip folders and patterns in every scan: manual, scheduled and removable drive scans. Trusting covers one file's exact content; an exclusion covers a path, whatever it contains.
 
 ## Sent Samples
 

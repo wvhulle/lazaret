@@ -678,7 +678,7 @@ fn manual_scan_summary(
     message_catalog: &MessageCatalog,
     protection_evidence: &ProtectionEvidence,
 ) -> AreaSummary {
-    let scanner_summary = match protection_evidence.engine_installation {
+    match protection_evidence.engine_installation {
         EngineInstallation::EngineMissing => summary_of(
             AreaStatus::AreaFailing,
             translated_messages::window::engine_missing(message_catalog),
@@ -699,15 +699,7 @@ fn manual_scan_summary(
             AreaStatus::AreaHealthy,
             translated_messages::window::uses_slower_clamscan(message_catalog),
         ),
-    };
-    worst_summary(
-        scanner_summary,
-        [account_finding_summary(
-            &protection_evidence.account_setting_findings,
-            excludes_broadly,
-            translated_messages::window::exclusion_skip_malware(message_catalog),
-        )],
-    )
+    }
 }
 
 pub fn removable_drives_summary(
@@ -848,8 +840,9 @@ fn trusted_entries_text(message_catalog: &MessageCatalog, trusted_entries: usize
 
 fn trusted_detections_summary(
     message_catalog: &MessageCatalog,
-    trust_list_reading: &TrustListReading,
+    protection_evidence: &ProtectionEvidence,
 ) -> AreaSummary {
+    let trust_list_reading = &protection_evidence.trust_list;
     let live_state_text = match trust_list_reading {
         TrustListReading::FolderUnreadable(_) => {
             translated_messages::window::signature_folder_unreadable(message_catalog)
@@ -874,9 +867,16 @@ fn trusted_detections_summary(
             }
         }
     };
-    condition_summary(
-        trust_list_condition(message_catalog, trust_list_reading),
-        live_state_text,
+    worst_summary(
+        condition_summary(
+            trust_list_condition(message_catalog, trust_list_reading),
+            live_state_text,
+        ),
+        [account_finding_summary(
+            &protection_evidence.account_setting_findings,
+            excludes_broadly,
+            translated_messages::window::exclusion_skip_malware(message_catalog),
+        )],
     )
 }
 
@@ -967,10 +967,7 @@ pub fn evidence_area_summaries(
         },
         SidebarAreaSummary {
             application_page: ApplicationPage::TrustedDetections,
-            area_summary: trusted_detections_summary(
-                message_catalog,
-                &protection_evidence.trust_list,
-            ),
+            area_summary: trusted_detections_summary(message_catalog, protection_evidence),
         },
     ]
 }

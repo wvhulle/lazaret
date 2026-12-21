@@ -158,17 +158,6 @@ fn page_scenarios() -> Vec<PageScenario> {
             .concat(),
         },
         PageScenario {
-            launched_page: LaunchedPage::NamedPage("manual-scan"),
-            scan_fixture_use: ScanFixtureUse::IdlePage,
-            animation_name: "scan-exclusions",
-            user_interactions: [
-                frame(),
-                scroll_to(WidgetTarget::label("Custom Exclusions")),
-                shown("scan-exclusions"),
-            ]
-            .concat(),
-        },
-        PageScenario {
             launched_page: LaunchedPage::NamedPage("removable-drives"),
             scan_fixture_use: ScanFixtureUse::IdlePage,
             animation_name: "removable-drives",
@@ -202,6 +191,17 @@ fn page_scenarios() -> Vec<PageScenario> {
             scan_fixture_use: ScanFixtureUse::IdlePage,
             animation_name: "trusted-detections",
             user_interactions: [shown("trusted-detections"), frame()].concat(),
+        },
+        PageScenario {
+            launched_page: LaunchedPage::NamedPage("trusted-detections"),
+            scan_fixture_use: ScanFixtureUse::IdlePage,
+            animation_name: "scan-exclusions",
+            user_interactions: [
+                frame(),
+                scroll_to(WidgetTarget::label("Custom Exclusions")),
+                shown("scan-exclusions"),
+            ]
+            .concat(),
         },
         PageScenario {
             launched_page: LaunchedPage::NamedPage("sent-samples"),

@@ -46,9 +46,6 @@ use crate::{
     scans::{
         manual_scan_page::{
             eicar_test_file::{EicarTestFileFailure, written_eicar_test_file},
-            exclusions_page::scan_exclusions_page::{
-                ScanExclusionsSection, ScanExclusionsSectionInit,
-            },
             scan_options_section::{ScanOptionsSection, ScanOptionsSectionInit},
             scan_page_state::{ScanPageState, ScanStartPermission, ScanStartPermit},
             scan_profile_selection::{ProfileChoiceRow, ScanProfileChoice, TargetRowsChange},
@@ -180,7 +177,6 @@ pub struct ScanPage {
     reported_scan_progress: ManualScanProgress,
     progress_report_throttle: RefreshThrottle,
     recent_scans_group: Controller<ActivityHistoryGroup>,
-    exclusions_section: Controller<ScanExclusionsSection>,
     system_scan_section: Controller<SystemScanSection>,
     toaster: Toaster,
 }
@@ -870,12 +866,6 @@ impl Component for ScanPage {
                             #[watch]
                             set_visible: model.scan_page_state.shows_scan_settings(),
                         },
-
-                        #[local_ref]
-                        exclusions_widget -> adw::PreferencesGroup {
-                            #[watch]
-                            set_visible: model.scan_page_state.shows_scan_settings(),
-                        },
                     },
                 },
             },
@@ -989,11 +979,6 @@ impl Component for ScanPage {
                         ),
                 })
                 .detach(),
-            exclusions_section: ScanExclusionsSection::builder()
-                .launch(ScanExclusionsSectionInit {
-                    message_catalog: Rc::clone(&message_catalog),
-                })
-                .detach(),
             system_scan_section: SystemScanSection::builder()
                 .launch(SystemScanSectionInit {
                     message_catalog: Rc::clone(&message_catalog),
@@ -1021,7 +1006,6 @@ impl Component for ScanPage {
         let scan_options_widget = model.scan_options_section.widget();
         let system_scan_widget = model.system_scan_section.widget();
         let recent_scans_widget = model.recent_scans_group.widget();
-        let exclusions_widget = model.exclusions_section.widget();
         let widgets = view_output!();
         ComponentParts { model, widgets }
     }

@@ -6,6 +6,9 @@ use relm4::{
 };
 
 use crate::{
+    findings::trusted_detections_page::scan_exclusions_section::scan_exclusion_row::{
+        ScanExclusionRow, ScanExclusionRowInit, ScanExclusionRowOutput, is_preset_pattern,
+    },
     host_services::{
         clamav_scanner::scan_exclusion_rules::ExclusionEntry,
         desktop::{
@@ -15,9 +18,6 @@ use crate::{
             },
             stored_settings_watch::forward_setting_changes,
         },
-    },
-    scans::manual_scan_page::exclusions_page::scan_exclusion_row::{
-        ScanExclusionRow, ScanExclusionRowInit, ScanExclusionRowOutput, is_preset_pattern,
     },
     translated_messages,
     translated_messages::MessageCatalog,

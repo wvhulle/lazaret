@@ -10,6 +10,9 @@ use crate::{
         EvidenceRefreshRequested, EvidenceUpdate, GatheredEvidence,
     },
     findings::trusted_detections_page::{
+        scan_exclusions_section::scan_exclusions_group::{
+            ScanExclusionsSection, ScanExclusionsSectionInit,
+        },
         trusted_detections_presentation::{
             TrustedDetectionsStepAction, trusted_detections_status_steps,
         },
@@ -40,6 +43,7 @@ pub struct TrustedDetectionsPage {
     toaster: Toaster,
     evidence_frame: Controller<EvidencePageFrame<TrustedDetectionsStepAction>>,
     _trusted_detections_section: Controller<TrustedDetectionsSection>,
+    _scan_exclusions_section: Controller<ScanExclusionsSection>,
     trust_changes_group: Controller<SystemChangesGroup>,
 }
 
@@ -131,6 +135,11 @@ impl Component for TrustedDetectionsPage {
                 moment_formatters: Rc::clone(&moment_formatters),
             })
             .forward(sender.input_sender(), TrustedDetectionsPageInput::from);
+        let scan_exclusions_section = ScanExclusionsSection::builder()
+            .launch(ScanExclusionsSectionInit {
+                message_catalog: Rc::clone(&message_catalog),
+            })
+            .detach();
         let trust_changes_group = SystemChangesGroup::builder()
             .launch(SystemChangesGroupInit {
                 message_catalog: Rc::clone(&message_catalog),
@@ -163,6 +172,7 @@ impl Component for TrustedDetectionsPage {
                 },
                 content_groups: vec![
                     trusted_detections_section.widget().clone(),
+                    scan_exclusions_section.widget().clone(),
                     trust_changes_group.widget().clone(),
                 ],
             })
@@ -172,6 +182,7 @@ impl Component for TrustedDetectionsPage {
             toaster: Toaster::new(&root),
             evidence_frame,
             _trusted_detections_section: trusted_detections_section,
+            _scan_exclusions_section: scan_exclusions_section,
             trust_changes_group,
         };
         let widgets = view_output!();
