@@ -857,10 +857,7 @@ impl Component for ScanPage {
                         },
 
                         #[local_ref]
-                        system_scan_widget -> gtk::Box {
-                            #[watch]
-                            set_visible: model.scan_page_state.shows_scan_settings(),
-                        },
+                        system_scan_widget -> gtk::Box {},
 
                         #[local_ref]
                         recent_scans_widget -> adw::PreferencesGroup {
