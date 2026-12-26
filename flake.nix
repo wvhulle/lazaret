@@ -50,8 +50,11 @@
     in
     {
       homeManagerModules.default = flakePackageDefault ./nix/home-manager-module.nix;
-      nixosModules.default = flakePackageDefault ./nix/nixos-module.nix;
-      overlays.default = final: prev: { lazaret = final.callPackage ./nix/package.nix { }; };
+      nixosModules.default = {
+        imports = [ (flakePackageDefault ./nix/nixos-module.nix) ];
+        disabledModules = [ "services/security/lazaret.nix" ];
+      };
+      overlays.default = final: prev: { lazaret = final.callPackage ./nix/local-source-package.nix { }; };
 
       packages = outputPerSystem "packages";
       checks = outputPerSystem "checks";

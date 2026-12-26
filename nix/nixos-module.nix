@@ -235,4 +235,6 @@ in
         lib.mkIf clamavSettings.clamonacc.enable liveTuningBind;
     })
   ];
+
+  meta.maintainers = with lib.maintainers; [ wvhulle ];
 }

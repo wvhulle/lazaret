@@ -77,7 +77,7 @@ let
 
   cargoArtifacts = craneLib.buildDepsOnly commonArgs;
 
-  lazaretPackage = nixpkgs.legacyPackages.${system}.callPackage ./package.nix { };
+  lazaretPackage = nixpkgs.legacyPackages.${system}.callPackage ./local-source-package.nix { };
 
   clamavAdminArgs = {
     inherit src;
@@ -322,6 +322,12 @@ in
   checks =
     moduleChecks
     // vmTests.checksFor pkgs
+    // {
+      vm-nixpkgs-module = pkgs.testers.runNixOSTest {
+        imports = [ ./nixos-test.nix ];
+        defaults.imports = [ self.nixosModules.default ];
+      };
+    }
     // {
       inherit
         lazaretPackage

@@ -1,9 +1,10 @@
 {
   lib,
+  stdenv,
   rustPlatform,
+  fetchFromGitea,
   pkg-config,
   glib,
-  gnumake,
   wrapGAppsHook4,
   gtk4,
   libadwaita,
@@ -13,25 +14,23 @@
   adwaita-icon-theme,
   hicolor-icon-theme,
   cacert,
+  nixosTests,
   nix-update-script,
 }:
+
 rustPlatform.buildRustPackage (finalAttrs: {
   pname = "lazaret";
-  version = (lib.importTOML ../Cargo.toml).package.version;
+  version = "0.5.0-unstable-2026-12-21";
 
-  src = lib.fileset.toSource {
-    root = ../.;
-    fileset = lib.fileset.difference ../. (
-      lib.fileset.unions [
-        (lib.fileset.difference ../docs ../docs/usage.md)
-        ../book.toml
-        ../README.md
-        ../CONTRIBUTING.md
-      ]
-    );
+  src = fetchFromGitea {
+    domain = "codeberg.org";
+    owner = "wvhulle";
+    repo = "lazaret";
+    rev = "f16ca1eee9fe3e191f9a207f11aec31073b09aad";
+    hash = "sha256-LRghliODX0OOnrlDKsxO5n4YCxDmCxWnryZYixqB/pg=";
   };
 
-  cargoLock.lockFile = ../Cargo.lock;
+  cargoHash = "sha256-7CHhPxbuIgDzK0/7o/Tn3PC+p3Ofe9u0nUvb3054czA=";
 
   cargoBuildFlags = [
     "--package"
@@ -46,7 +45,6 @@ rustPlatform.buildRustPackage (finalAttrs: {
   nativeBuildInputs = [
     pkg-config
     glib
-    gnumake
     wrapGAppsHook4
   ];
 
@@ -59,14 +57,22 @@ rustPlatform.buildRustPackage (finalAttrs: {
     dconf
   ];
 
-  postInstall = ''
-    make install-data install-clamav-admin \
-      PREFIX="$out" \
-      RELEASE_ADMIN_SERVICE_BINARY="$out/bin/lazaret-clamav-admin"
-    rm "$out/bin/lazaret-clamav-admin"
-  '';
+  env.LIBSQLITE3_SYS_USE_PKG_CONFIG = true;
 
   nativeCheckInputs = [ cacert ];
+
+  dontCargoInstall = true;
+
+  makeFlags = [
+    "PREFIX=${placeholder "out"}"
+    "CARGO_TARGET_DIR=target/${stdenv.hostPlatform.rust.cargoShortTarget}"
+  ];
+
+  installTargets = [
+    "install-binary"
+    "install-data"
+    "install-clamav-admin"
+  ];
 
   dontWrapGApps = true;
 
@@ -83,13 +89,17 @@ rustPlatform.buildRustPackage (finalAttrs: {
     wrapGApp "$out/bin/lazaret"
   '';
 
-  passthru.updateScript = nix-update-script { };
+  passthru = {
+    tests.nixos = nixosTests.lazaret;
+    updateScript = nix-update-script { };
+  };
 
   meta = {
-    description = "Native GTK desktop frontend for host-installed ClamAV";
-    homepage = "https://codeberg.org/wvhulle/lazaret";
-    changelog = "https://codeberg.org/wvhulle/lazaret/src/tag/v${finalAttrs.version}/CHANGELOG.md";
+    description = "GTK desktop front-end for the ClamAV installed on the host";
+    homepage = "https://lazaret.app";
+    changelog = "https://codeberg.org/wvhulle/lazaret/src/commit/${finalAttrs.src.rev}/CHANGELOG.md";
     license = lib.licenses.mit;
+    maintainers = with lib.maintainers; [ wvhulle ];
     mainProgram = "lazaret";
     platforms = lib.platforms.linux;
   };

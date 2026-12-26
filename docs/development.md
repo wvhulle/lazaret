@@ -175,3 +175,21 @@ flatpak install --user dist/lazaret-x86_64.flatpak
 - **`.woodpecker/dependency-update-pr.yaml`**: a weekly pull request that updates `Cargo.lock` and `flake.lock`.
 
 Automation that pushes, opens pull requests or creates releases acts as `wvhulle-bot`.
+
+## nixpkgs
+
+Three files under `nix` are the same files nixpkgs carries. The flake builds and tests them too, with the source replaced by the working tree. Change them here, then copy them over:
+
+```sh
+cp nix/package.nix ../nixpkgs/pkgs/by-name/la/lazaret/package.nix
+```
+
+```sh
+cp nix/nixos-module.nix ../nixpkgs/nixos/modules/services/security/lazaret.nix
+```
+
+```sh
+cp nix/nixos-test.nix ../nixpkgs/nixos/tests/lazaret.nix
+```
+
+The source hash in the package always points at an earlier release, because a release can't contain its own hash. After a release, update the version and hashes in nixpkgs and copy the package back.

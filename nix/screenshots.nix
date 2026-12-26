@@ -69,9 +69,11 @@ let
           --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.nix ]}
       '';
 
-  scenarioNames = pkgs.lib.concatMap (
-    scenarioPiece: if pkgs.lib.isList scenarioPiece then scenarioPiece else [ ]
-  ) (builtins.split ''animation_name: "([a-z-]+)"'' (builtins.readFile ../xtask/src/page_screenshots.rs));
+  scenarioNames =
+    pkgs.lib.concatMap (scenarioPiece: if pkgs.lib.isList scenarioPiece then scenarioPiece else [ ])
+      (
+        builtins.split ''animation_name: "([a-z-]+)"'' (builtins.readFile ../xtask/src/page_screenshots.rs)
+      );
 
   singleScenarioScreenshots = pkgs.lib.listToAttrs (
     map (scenarioName: {
